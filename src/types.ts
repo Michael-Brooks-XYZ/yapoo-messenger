@@ -19,6 +19,34 @@ export interface UserProfile {
   createdAt: Timestamp | null;
 }
 
+export interface UserKeyBundle {
+  uid: string;
+  pqPublicKey: string;
+  ecdhPublicKey: string;
+  keyFingerprint: string;
+  keyVersion: number;
+  algorithm: string;
+  updatedAt: Timestamp | null;
+}
+
+export interface ConversationKeyBox {
+  recipientUid: string;
+  senderUid: string;
+  keyVersion: number;
+  algorithm: string;
+  kemCiphertext: string;
+  ephemeralEcdhPub: string;
+  iv: string;
+  wrappedKey: string;
+  createdAt: Timestamp | null;
+}
+
+export interface ConversationKeyRequest {
+  uid: string;
+  keyVersion: number;
+  requestedAt: Timestamp | null;
+}
+
 export interface BuddyEntry {
   id: string;
   ownerId: string;
@@ -56,7 +84,16 @@ export interface ChatMessage {
   senderPhotoURL: string;
   text: string;
   kind: MessageKind;
+  encrypted?: boolean;
+  ciphertext?: string;
+  iv?: string;
+  encryptionAlg?: string;
   createdAt: Timestamp | null;
+}
+
+export interface DecryptedChatMessage extends ChatMessage {
+  displayText: string;
+  decryptionState: 'decrypted' | 'plaintext' | 'locked';
 }
 
 export interface TypingUser {

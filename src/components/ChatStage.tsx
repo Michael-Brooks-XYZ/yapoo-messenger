@@ -2,9 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BellRing,
+  Lock,
   LogIn,
   MessageSquarePlus,
   Send,
+  ShieldAlert,
+  ShieldCheck,
   Smile,
   Trash2,
   X,
@@ -14,8 +17,8 @@ import {
   STATUS_META,
   formatShortTime,
   isProfileOnline,
-  type ChatMessage,
   type Conversation,
+  type DecryptedChatMessage,
   type TypingUser,
   type UserProfile,
 } from '../types';
@@ -28,11 +31,12 @@ interface ChatStageProps {
   profilesMap: Map<string, UserProfile>;
   openTabs: Conversation[];
   activeConversation: Conversation | null;
-  messages: ChatMessage[];
+  messages: DecryptedChatMessage[];
   typingUsers: TypingUser[];
   unreadCounts: Record<string, number>;
-  isBuzzing: boolean;
   buzzCooldownSeconds: number;
+  hasEncryptionKey: boolean;
+  isSyncingKey: boolean;
   onSelectTab: (conversationId: string) => void;
   onCloseTab: (conversationId: string) => void;
   onMobileBack: () => void;
@@ -44,6 +48,7 @@ interface ChatStageProps {
   onSignIn: () => void;
   onOpenFirstRoom: () => void;
   onOpenCreateRoom: () => void;
+  onOpenSecuritySettings: () => void;
 }
 
 export function ChatStage({
@@ -56,8 +61,9 @@ export function ChatStage({
   messages,
   typingUsers,
   unreadCounts,
-  isBuzzing,
   buzzCooldownSeconds,
+  hasEncryptionKey,
+  isSyncingKey,
   onSelectTab,
   onCloseTab,
   onMobileBack,
@@ -69,6 +75,7 @@ export function ChatStage({
   onSignIn,
   onOpenFirstRoom,
   onOpenCreateRoom,
+  onOpenSecuritySettings,
 }: ChatStageProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -109,7 +116,7 @@ export function ChatStage({
 
   const handleSubmit = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if (!trimmed || sending || !hasEncryptionKey) return;
     setSending(true);
     try {
       await onSendMessage(trimmed);
@@ -138,8 +145,8 @@ export function ChatStage({
         </h2>
         <p className="welcome-sub">
           {isAuthenticated
-            ? 'Pick a public chat room or click any buddy on your list to open a tabbed IM window, drop classic emoticons, or send a BUZZ!!'
-            : 'Bring back the joy of classic Buddy Lists, multi-tab desktop IMs, mobile-first chats, expressive emoticons, and the iconic BUZZ!! alert.'}
+            ? 'Pick a chat room or buddy to start an ML-KEM-768 post-quantum encrypted chat, drop classic emoticons, or send a full-screen BUZZ!!'
+            : 'Classic Buddy Lists, multi-tab desktop IMs, mobile-first chats, customizable sounds, full-screen BUZZ!! alerts, and post-quantum end-to-end encryption.'}
         </p>
 
         {!isAuthenticated ? (
@@ -174,21 +181,21 @@ export function ChatStage({
 
         <div className="feature-strip">
           <div className="feature-item">
-            <h3 className="feature-item-title">Live Buddy Lists</h3>
+            <h3 className="feature-item-title">Post-Quantum E2EE</h3>
             <p className="feature-item-desc">
-              Real-time presence orbs, custom status messages, and instant 1-on-1 direct messages.
+              Hybrid ML-KEM-768 + ECDH P-256 + AES-256-GCM encryption protects every message on your device.
             </p>
           </div>
           <div className="feature-item">
-            <h3 className="feature-item-title">BUZZ!! &amp; Emoticons</h3>
+            <h3 className="feature-item-title">BUZZ!! &amp; Custom Sounds</h3>
             <p className="feature-item-desc">
-              Shake your buddy&apos;s chat window with retro chimes and classic shortcuts like :) :D &lt;3.
+              Shake the screen on incoming buzzes, customize action sounds, and test them anytime.
             </p>
           </div>
           <div className="feature-item">
             <h3 className="feature-item-title">Desktop &amp; Mobile</h3>
             <p className="feature-item-desc">
-              Multi-tab desktop IM workbench that adapts seamlessly into a thumb-friendly mobile messenger.
+              Multi-tab desktop IM workbench that adapts seamlessly into a thumb-friendly mobile app.
             </p>
           </div>
         </div>
@@ -203,10 +210,7 @@ export function ChatStage({
     activeConversation.ownerId === myProfile?.uid;
 
   return (
-    <main
-      className={`chat-stage ${isBuzzing ? 'buzzing' : ''}`}
-      aria-label={`Chat: ${meta.title}`}
-    >
+    <main className="chat-stage" aria-label={`Chat: ${meta.title}`}>
       {/* Desktop Multi-Tab IM Bar */}
       {!isMobileLayout && openTabs.length > 0 && (
         <div className="im-tabs-bar" role="tablist" aria-label="Open conversations">
@@ -287,7 +291,23 @@ export function ChatStage({
             />
           )}
           <div className="chat-header-info">
-            <h2 className="chat-header-title">{meta.title}</h2>
+            <div className="chat-header-title-row">
+              <h2 className="chat-header-title">{meta.title}</h2>
+              <button
+                type="button"
+                className={`pq-header-badge ${hasEncryptionKey ? '' : 'syncing'}`}
+                onClick={onOpenSecuritySettings}
+                title={
+                  hasEncryptionKey
+                    ? 'End-to-end encrypted with ML-KEM-768 + ECDH P-256 + AES-256-GCM. Click to verify fingerprints.'
+                    : 'Waiting for post-quantum key exchange with a room member'
+                }
+                id="chat-pq-badge"
+              >
+                {hasEncryptionKey ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
+                <span>{hasEncryptionKey ? 'PQ-E2EE' : isSyncingKey ? 'Syncing Key...' : 'Key Needed'}</span>
+              </button>
+            </div>
             <div className="chat-header-sub">{meta.subtitle}</div>
           </div>
         </div>
@@ -298,7 +318,7 @@ export function ChatStage({
             className="buzz-btn"
             onClick={onSendBuzz}
             disabled={buzzCooldownSeconds > 0}
-            title="Send a classic BUZZ!! to get attention"
+            title="Send a classic BUZZ!! to shake screens"
             id="send-buzz-btn"
           >
             <BellRing size={14} />
@@ -319,21 +339,41 @@ export function ChatStage({
 
       {/* Real-Time Message Stream */}
       <div className="messages-scroll" role="log" aria-live="polite">
+        {!hasEncryptionKey && (
+          <div
+            style={{
+              padding: '10px 14px',
+              borderRadius: 12,
+              background: '#fffbeb',
+              border: '1px solid #fde68a',
+              color: '#92400e',
+              fontSize: '0.8rem',
+              lineHeight: 1.45,
+            }}
+          >
+            <strong>Post-Quantum Key Exchange Pending:</strong> Your device requested the
+            ML-KEM-768 room key. As soon as an existing room member is online (or if you restore
+            your key backup in Settings), messages will unlock automatically.
+          </div>
+        )}
+
         {messages.length === 0 ? (
           <div
             style={{
               margin: 'auto',
               textAlign: 'center',
-              maxWidth: 340,
+              maxWidth: 360,
               color: 'var(--text-muted)',
               fontSize: '0.86rem',
             }}
           >
-            <p style={{ fontSize: '1.6rem', margin: '0 0 6px' }}>{meta.icon || '👋'}</p>
-            <strong style={{ color: 'var(--text-primary)' }}>Say hello in {meta.title}!</strong>
+            <p style={{ fontSize: '1.6rem', margin: '0 0 6px' }}>{meta.icon || '🔐'}</p>
+            <strong style={{ color: 'var(--text-primary)' }}>
+              Post-Quantum Encrypted Chat in {meta.title}
+            </strong>
             <p style={{ margin: '6px 0 0' }}>
-              Try classic shortcuts like <code>:)</code>, <code>:D</code>, <code>&lt;3</code>, or hit{' '}
-              <strong>BUZZ!!</strong> above.
+              Every message is encrypted on your device with ML-KEM-768 + AES-256-GCM. Try{' '}
+              <code>:)</code>, <code>:D</code>, <code>&lt;3</code>, or hit <strong>BUZZ!!</strong>.
             </p>
           </div>
         ) : (
@@ -351,21 +391,29 @@ export function ChatStage({
             }
 
             const isMine = msg.senderId === myProfile?.uid;
-            const segments = parseEmoticons(msg.text);
+            const segments = parseEmoticons(msg.displayText);
 
             return (
               <div key={msg.id} className={`message-row ${isMine ? 'mine' : ''}`}>
-                <Avatar
-                  name={msg.senderName}
-                  photoURL={msg.senderPhotoURL}
-                  size="xs"
-                />
+                <Avatar name={msg.senderName} photoURL={msg.senderPhotoURL} size="xs" />
                 <div className="message-bubble">
                   <div className="message-meta">
                     <span className="message-sender">{msg.senderName}</span>
+                    {msg.decryptionState === 'decrypted' && (
+                      <span
+                        className="msg-lock-icon"
+                        title="End-to-end encrypted (ML-KEM-768 + ECDH P-256 + AES-256-GCM)"
+                      >
+                        <Lock size={10} />
+                      </span>
+                    )}
                     <span className="message-time">{formatShortTime(msg.createdAt)}</span>
                   </div>
-                  <div className="message-body">
+                  <div
+                    className={`message-body ${
+                      msg.decryptionState === 'locked' ? 'locked-body' : ''
+                    }`}
+                  >
                     {segments.map((seg, idx) =>
                       seg.type === 'emoticon' ? (
                         <span key={idx} className="emoticon-token" title={seg.label}>
@@ -460,7 +508,12 @@ export function ChatStage({
             className="composer-input"
             rows={1}
             maxLength={1500}
-            placeholder={`Message ${meta.title}... (try :) or <3)`}
+            disabled={!hasEncryptionKey}
+            placeholder={
+              hasEncryptionKey
+                ? `Encrypted message to ${meta.title}... (try :) or <3)`
+                : 'Waiting for post-quantum key exchange...'
+            }
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value);
@@ -478,7 +531,7 @@ export function ChatStage({
           <button
             type="button"
             className="send-btn"
-            disabled={!draft.trim() || sending}
+            disabled={!draft.trim() || sending || !hasEncryptionKey}
             onClick={handleSubmit}
             id="chat-send-btn"
           >

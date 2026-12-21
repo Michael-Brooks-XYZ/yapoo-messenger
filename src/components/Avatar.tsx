@@ -6,6 +6,7 @@ interface AvatarProps {
   photoURL?: string;
   status?: PresenceStatus;
   showStatus?: boolean;
+  pulseStatus?: boolean;
   size?: 'md' | 'sm' | 'xs';
 }
 
@@ -14,16 +15,18 @@ export function Avatar({
   photoURL,
   status,
   showStatus = false,
+  pulseStatus = false,
   size = 'md',
 }: AvatarProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
-  const initials = name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() || '')
-    .join('') || 'Y';
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((part) => part[0]?.toUpperCase() || '')
+      .join('') || 'Y';
 
   const sizeClass = size === 'md' ? 'avatar' : `avatar ${size}`;
 
@@ -44,7 +47,7 @@ export function Avatar({
       )}
       {showStatus && status && (
         <span
-          className="status-dot"
+          className={`status-dot ${pulseStatus ? 'pulsing' : ''}`}
           style={{ backgroundColor: STATUS_META[status].color }}
           title={STATUS_META[status].label}
         />

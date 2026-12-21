@@ -47,6 +47,48 @@
       },
       "required": ["uid", "displayName", "handle", "status", "statusMessage", "lastSeenAt", "createdAt"]
     },
+    "UserKeyBundle": {
+      "title": "Post-Quantum Public Key Bundle",
+      "description": "Public ML-KEM-768 and ECDH P-256 identity keys published by a member for hybrid post-quantum E2EE (private keys remain strictly on-device).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner UID matching document ID.",
+          "maxLength": 128
+        },
+        "pqPublicKey": {
+          "type": "string",
+          "description": "Base64-encoded NIST FIPS 203 ML-KEM-768 public key (1184 bytes).",
+          "maxLength": 2000
+        },
+        "ecdhPublicKey": {
+          "type": "string",
+          "description": "Base64-encoded SPKI ECDH P-256 public key.",
+          "maxLength": 300
+        },
+        "keyFingerprint": {
+          "type": "string",
+          "description": "Verifiable SHA-256 safety fingerprint (XXXX-XXXX-XXXX-XXXX).",
+          "maxLength": 19,
+          "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$"
+        },
+        "keyVersion": {
+          "type": "integer",
+          "description": "Monotonically non-decreasing device key version."
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "Hybrid PQ algorithm identifier (ML-KEM-768+ECDH-P256-AES-256-GCM).",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when public keys were last published."
+        }
+      },
+      "required": ["uid", "pqPublicKey", "ecdhPublicKey", "keyFingerprint", "keyVersion", "algorithm", "updatedAt"]
+    },
     "BuddyEntry": {
       "title": "Buddy Entry",
       "description": "A user's saved buddy contact with custom group and optional nickname.",
@@ -115,7 +157,7 @@
         },
         "participantIds": {
           "type": "array",
-          "description": "List of participant UIDs (2 UIDs for DMs, optional members for rooms)."
+          "description": "List of participant UIDs (2 sorted UIDs for DMs, creator for rooms)."
         },
         "lastMessageId": {
           "type": "string",
@@ -124,7 +166,7 @@
         },
         "lastMessageText": {
           "type": "string",
-          "description": "Preview snippet of the most recent message or BUZZ!!.",
+          "description": "Opaque encrypted placeholder or BUZZ!!! summary preview.",
           "maxLength": 200
         },
         "lastMessageSender": {
@@ -162,9 +204,91 @@
         "createdAt"
       ]
     },
+    "ConversationKeyBox": {
+      "title": "Conversation Key Box",
+      "description": "Per-recipient hybrid ML-KEM-768 + ECDH P-256 wrapped AES-256-GCM conversation key.",
+      "type": "object",
+      "properties": {
+        "recipientUid": {
+          "type": "string",
+          "description": "UID of the member this wrapped key belongs to.",
+          "maxLength": 128
+        },
+        "senderUid": {
+          "type": "string",
+          "description": "UID of the member who wrapped this conversation key.",
+          "maxLength": 128
+        },
+        "keyVersion": {
+          "type": "integer",
+          "description": "Recipient keyVersion targeted by this envelope."
+        },
+        "algorithm": {
+          "type": "string",
+          "description": "Hybrid PQ KEM + symmetric wrap algorithm.",
+          "maxLength": 64
+        },
+        "kemCiphertext": {
+          "type": "string",
+          "description": "Base64-encoded ML-KEM-768 ciphertext (1088 bytes).",
+          "maxLength": 2000
+        },
+        "ephemeralEcdhPub": {
+          "type": "string",
+          "description": "Base64-encoded ephemeral ECDH P-256 SPKI public key.",
+          "maxLength": 300
+        },
+        "iv": {
+          "type": "string",
+          "description": "Base64-encoded 96-bit AES-GCM IV.",
+          "maxLength": 32
+        },
+        "wrappedKey": {
+          "type": "string",
+          "description": "Base64-encoded AES-256-GCM wrapped 256-bit conversation key.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when wrapped."
+        }
+      },
+      "required": [
+        "recipientUid",
+        "senderUid",
+        "keyVersion",
+        "algorithm",
+        "kemCiphertext",
+        "ephemeralEcdhPub",
+        "iv",
+        "wrappedKey",
+        "createdAt"
+      ]
+    },
+    "ConversationKeyRequest": {
+      "title": "Conversation Key Request",
+      "description": "Signal from a conversation member requesting their ML-KEM-768 wrapped conversation key.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Requester UID matching document ID.",
+          "maxLength": 128
+        },
+        "keyVersion": {
+          "type": "integer",
+          "description": "Requester's active device keyVersion."
+        },
+        "requestedAt": {
+          "type": "string",
+          "description": "Firestore server timestamp of the request."
+        }
+      },
+      "required": ["uid", "keyVersion", "requestedAt"]
+    },
     "Message": {
       "title": "Message",
-      "description": "An instant message or BUZZ!! alert within a conversation.",
+      "description": "An end-to-end encrypted instant message or BUZZ!! alert within a conversation.",
       "type": "object",
       "properties": {
         "senderId": {
@@ -184,20 +308,50 @@
         },
         "text": {
           "type": "string",
-          "description": "Message body or BUZZ!! text.",
-          "maxLength": 1500
+          "description": "Opaque encrypted placeholder for text messages or BUZZ!!! for buzz events.",
+          "maxLength": 64
         },
         "kind": {
           "type": "string",
           "description": "Message type: text or buzz.",
           "maxLength": 10
         },
+        "encrypted": {
+          "type": "boolean",
+          "description": "True for AES-256-GCM encrypted text messages, false for BUZZ!!! alerts."
+        },
+        "ciphertext": {
+          "type": "string",
+          "description": "Base64-encoded AES-256-GCM ciphertext.",
+          "maxLength": 8192
+        },
+        "iv": {
+          "type": "string",
+          "description": "Base64-encoded 96-bit AES-GCM nonce.",
+          "maxLength": 32
+        },
+        "encryptionAlg": {
+          "type": "string",
+          "description": "Hybrid PQ encryption algorithm identifier.",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
           "description": "Firestore server timestamp when the message was sent."
         }
       },
-      "required": ["senderId", "senderName", "senderPhotoURL", "text", "kind", "createdAt"]
+      "required": [
+        "senderId",
+        "senderName",
+        "senderPhotoURL",
+        "text",
+        "kind",
+        "encrypted",
+        "ciphertext",
+        "iv",
+        "encryptionAlg",
+        "createdAt"
+      ]
     },
     "TypingIndicator": {
       "title": "Typing Indicator",
@@ -227,6 +381,10 @@
       "schema": "UserProfile",
       "description": "Authenticated user directory and live messenger presence."
     },
+    "/userKeys/{uid}": {
+      "schema": "UserKeyBundle",
+      "description": "Public ML-KEM-768 + ECDH P-256 identity key directory."
+    },
     "/buddies/{buddyId}": {
       "schema": "BuddyEntry",
       "description": "Personal buddy list entries owned by each user."
@@ -235,9 +393,17 @@
       "schema": "Conversation",
       "description": "Public chat rooms and private 1:1 direct message threads."
     },
+    "/conversations/{conversationId}/keyBoxes/{recipientUid}": {
+      "schema": "ConversationKeyBox",
+      "description": "Per-member hybrid ML-KEM-768 + ECDH P-256 wrapped AES-256-GCM conversation keys."
+    },
+    "/conversations/{conversationId}/keyRequests/{uid}": {
+      "schema": "ConversationKeyRequest",
+      "description": "Pending post-quantum key-exchange requests for members joining a conversation."
+    },
     "/conversations/{conversationId}/messages/{messageId}": {
       "schema": "Message",
-      "description": "Real-time messages and BUZZ!! alerts inside a conversation."
+      "description": "End-to-end encrypted real-time messages and BUZZ!! alerts inside a conversation."
     },
     "/conversations/{conversationId}/typing/{uid}": {
       "schema": "TypingIndicator",

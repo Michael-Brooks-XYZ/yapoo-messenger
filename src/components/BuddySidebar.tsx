@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  BellRing,
   ChevronDown,
   ChevronRight,
   LogIn,
@@ -8,6 +9,9 @@ import {
   Pencil,
   Plus,
   Search,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
   UserPlus,
   Volume2,
@@ -24,12 +28,14 @@ import {
   type UserProfile,
 } from '../types';
 import { Avatar } from './Avatar';
+import type { SettingsTab } from './SettingsModal';
 
 interface BuddySidebarProps {
   isAuthenticated: boolean;
   isMobileLayout: boolean;
   mobileTab: MobileTab;
   myProfile: UserProfile | null;
+  statusPulse: boolean;
   profilesMap: Map<string, UserProfile>;
   buddies: BuddyEntry[];
   rooms: Conversation[];
@@ -37,7 +43,12 @@ interface BuddySidebarProps {
   activeConversationId: string | null;
   unreadCounts: Record<string, number>;
   soundEnabled: boolean;
+  animationsEnabled: boolean;
+  myKeyFingerprint: string | null;
   onToggleSound: () => void;
+  onToggleAnimations: (enabled: boolean) => void;
+  onTestBuzz: () => void;
+  onOpenSettings: (tab: SettingsTab) => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onUpdateStatus: (status: PresenceStatus) => void;
@@ -61,6 +72,7 @@ export function BuddySidebar({
   isMobileLayout,
   mobileTab,
   myProfile,
+  statusPulse,
   profilesMap,
   buddies,
   rooms,
@@ -68,7 +80,12 @@ export function BuddySidebar({
   activeConversationId,
   unreadCounts,
   soundEnabled,
+  animationsEnabled,
+  myKeyFingerprint,
   onToggleSound,
+  onToggleAnimations,
+  onTestBuzz,
+  onOpenSettings,
   onSignIn,
   onSignOut,
   onUpdateStatus,
@@ -162,6 +179,7 @@ export function BuddySidebar({
                   photoURL={myProfile.photoURL}
                   status={myProfile.status}
                   showStatus
+                  pulseStatus={statusPulse}
                 />
                 <div className="profile-meta">
                   <div className="profile-name">{myProfile.displayName}</div>
@@ -218,7 +236,7 @@ export function BuddySidebar({
               <img src="/icon-192.png" alt="YaPoo Messenger" className="welcome-logo" style={{ width: 60, height: 60 }} />
               <h2 style={{ margin: '0 0 6px', fontSize: '1.05rem' }}>Sign in to YaPoo Messenger</h2>
               <p style={{ margin: '0 0 14px', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                Use your Google account to create your YaPoo ID, save buddies, and chat in real time.
+                Use your Google account to create your YaPoo ID, save buddies, and chat with post-quantum E2EE.
               </p>
               <button type="button" className="primary-btn" onClick={onSignIn} id="mobile-signin-btn">
                 <LogIn size={16} /> Sign in with Google
@@ -227,19 +245,67 @@ export function BuddySidebar({
           )}
         </div>
 
-        <div className="mobile-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <div className="mobile-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Classic Sound Effects</div>
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                Message chimes and BUZZ!! alert audio
+              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Sound Effects</div>
+              <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                Customize chimes &amp; test BUZZ!!
               </div>
             </div>
-            <button type="button" className="ghost-btn" onClick={onToggleSound}>
-              {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              {soundEnabled ? 'On' : 'Muted'}
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button type="button" className="ghost-btn" onClick={onToggleSound}>
+                {soundEnabled ? <Volume2 size={15} /> : <VolumeX size={15} />}
+                {soundEnabled ? 'On' : 'Muted'}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => onOpenSettings('sounds')}
+                id="mobile-customize-sounds-btn"
+              >
+                <SlidersHorizontal size={14} /> Customize
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>UI Animations &amp; Shake</div>
+              <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                Message pops, bounces &amp; BUZZ!! shake
+              </div>
+            </div>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => onToggleAnimations(!animationsEnabled)}
+              id="mobile-animations-toggle-btn"
+            >
+              <Sparkles size={14} />
+              {animationsEnabled ? 'On' : 'Disabled'}
             </button>
           </div>
+
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              type="button"
+              className="buzz-btn"
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={onTestBuzz}
+            >
+              <BellRing size={14} /> Test BUZZ!!
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ flex: 1, justifyContent: 'center' }}
+              onClick={() => onOpenSettings('security')}
+            >
+              <ShieldCheck size={14} /> {myKeyFingerprint ? `PQ: ${myKeyFingerprint.slice(0, 9)}` : 'PQ Security'}
+            </button>
+          </div>
+
           {isAuthenticated && (
             <button
               type="button"
@@ -271,6 +337,7 @@ export function BuddySidebar({
                   photoURL={myProfile.photoURL}
                   status={myProfile.status}
                   showStatus
+                  pulseStatus={statusPulse}
                 />
                 <div className="profile-meta">
                   <div className="profile-name-row">
@@ -392,7 +459,7 @@ export function BuddySidebar({
               <div>
                 {!isAuthenticated ? (
                   <div className="empty-group-hint">
-                    Sign in with Google to start private 1-on-1 conversations with buddies.
+                    Sign in with Google to start post-quantum encrypted 1-on-1 conversations.
                   </div>
                 ) : sortedDms.length === 0 ? (
                   <div className="empty-group-hint">
@@ -425,7 +492,7 @@ export function BuddySidebar({
                             <span className="item-time">{formatShortTime(dm.lastMessageAt)}</span>
                           </div>
                           <div className="item-sub">
-                            {dm.lastMessageText || 'Click to start chatting'}
+                            {dm.lastMessageText || 'Post-quantum encrypted chat'}
                           </div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}
@@ -454,11 +521,7 @@ export function BuddySidebar({
                   {isAuthenticated ? filteredRooms.length : PREVIEW_ROOMS.length}
                 </span>
               </button>
-              <button
-                type="button"
-                className="group-add-btn"
-                onClick={onOpenCreateRoom}
-              >
+              <button type="button" className="group-add-btn" onClick={onOpenCreateRoom}>
                 <Plus size={12} /> New
               </button>
             </div>
@@ -510,7 +573,7 @@ export function BuddySidebar({
                           <div className="item-sub">
                             {room.lastMessageText
                               ? `${room.lastMessageSender}: ${room.lastMessageText}`
-                              : room.topic || 'Public chat room'}
+                              : room.topic || 'Public encrypted room'}
                           </div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}
@@ -538,11 +601,7 @@ export function BuddySidebar({
                   <span>Online Buddies</span>
                   <span className="group-count">{onlineBuddies.length}</span>
                 </button>
-                <button
-                  type="button"
-                  className="group-add-btn"
-                  onClick={onOpenAddBuddy}
-                >
+                <button type="button" className="group-add-btn" onClick={onOpenAddBuddy}>
                   <Plus size={12} /> Add
                 </button>
               </div>

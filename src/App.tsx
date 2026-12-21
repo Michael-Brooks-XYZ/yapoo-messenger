@@ -17,11 +17,15 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  BellRing,
   ExternalLink,
   LogIn,
   LogOut,
   Monitor,
+  Settings,
+  ShieldCheck,
   Smartphone,
+  Sparkles,
   Volume2,
   VolumeX,
   X,
@@ -36,15 +40,37 @@ import {
   signInWithGoogle,
   signOutUser,
 } from './firebase';
-import { playBuzzSound, playMessageChime, playSignInChime } from './sounds';
+import {
+  PQ_ALGORITHM,
+  decryptMessagePayload,
+  encryptMessagePayload,
+  generateConversationKeyBytes,
+  generateDeviceIdentity,
+  loadOrCreateDeviceIdentity,
+  saveDeviceIdentity,
+  unwrapConversationKey,
+  validateImportedIdentity,
+  wrapConversationKey,
+  type StoredDeviceIdentity,
+} from './crypto/pqe2ee';
+import {
+  loadSoundSettings,
+  playActionSound,
+  saveSoundSettings,
+  type SoundSettings,
+} from './sounds';
 import {
   makeDmId,
   type BuddyEntry,
   type ChatMessage,
   type Conversation,
+  type ConversationKeyBox,
+  type ConversationKeyRequest,
+  type DecryptedChatMessage,
   type MobileTab,
   type PresenceStatus,
   type TypingUser,
+  type UserKeyBundle,
   type UserProfile,
   type ViewportPreference,
 } from './types';
@@ -53,12 +79,16 @@ import { BuddySidebar } from './components/BuddySidebar';
 import { ChatStage } from './components/ChatStage';
 import { MobileNav } from './components/MobileNav';
 import { AddBuddyModal, CreateRoomModal, EditProfileModal } from './components/Modals';
+import { SettingsModal, type SettingsTab } from './components/SettingsModal';
+
+const ENCRYPTED_PLACEHOLDER = '🔒 Encrypted message';
+const ANIMATIONS_STORAGE_KEY = 'yapoo_animations_enabled_v1';
 
 const DEFAULT_ROOMS = [
   {
     id: 'room-lobby-general',
     name: 'Lobby — General',
-    topic: 'Welcome to YaPoo Messenger! Say hello, test emoticons, or send a BUZZ!!',
+    topic: 'Welcome to YaPoo Messenger! Post-quantum E2EE chat, emoticons, and BUZZ!!',
     icon: '💬',
   },
   {
@@ -70,10 +100,24 @@ const DEFAULT_ROOMS = [
   {
     id: 'room-tech-lounge',
     name: 'Tech & Self-Hosting Lounge',
-    topic: 'Docker setups, weekend builds, and cool gadgets',
+    topic: 'Docker setups, post-quantum security, and weekend builds',
     icon: '🐳',
   },
 ];
+
+function loadInitialAnimationsPref(): boolean {
+  try {
+    const stored = localStorage.getItem(ANIMATIONS_STORAGE_KEY);
+    if (stored === 'true') return true;
+    if (stored === 'false') return false;
+  } catch {
+    // ignore
+  }
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    return !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  }
+  return true;
+}
 
 function deriveHandle(user: User): string {
   const base = (user.email?.split('@')[0] || user.displayName || 'yapoo_user')
@@ -102,30 +146,95 @@ export function App() {
 
   // Messenger domain state
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [userKeysMap, setUserKeysMap] = useState<Map<string, UserKeyBundle>>(new Map());
   const [buddies, setBuddies] = useState<BuddyEntry[]>([]);
   const [rooms, setRooms] = useState<Conversation[]>([]);
   const [dms, setDms] = useState<Conversation[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [rawMessages, setRawMessages] = useState<ChatMessage[]>([]);
+  const [decryptedMessages, setDecryptedMessages] = useState<DecryptedChatMessage[]>([]);
   const [typingUsers, setTypingUsers] = useState<TypingUser[]>([]);
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
 
-  // UI controls & effects
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [isBuzzing, setIsBuzzing] = useState(false);
+  // Post-Quantum E2EE state
+  const [deviceIdentity, setDeviceIdentity] = useState<StoredDeviceIdentity | null>(null);
+  const cekCacheRef = useRef<Map<string, Uint8Array>>(new Map());
+  const [activeCekVersion, setActiveCekVersion] = useState(0);
+  const [isSyncingKey, setIsSyncingKey] = useState(false);
+
+  // Sound, Motion, Buzz & UI controls
+  const [soundSettings, setSoundSettings] = useState<SoundSettings>(() => loadSoundSettings());
+  const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(() =>
+    loadInitialAnimationsPref()
+  );
+  const [screenBuzzing, setScreenBuzzing] = useState(false);
+  const [statusPulse, setStatusPulse] = useState(false);
   const [buzzCooldown, setBuzzCooldown] = useState(0);
+  const [toast, setToast] = useState<{ text: string; variant?: 'default' | 'buzz' } | null>(null);
+
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showAddBuddy, setShowAddBuddy] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
+  const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
 
   const lastMessageSeenRef = useRef<string | null>(null);
+  const convBuzzSeenRef = useRef<Map<string, string>>(new Map());
+  const convInitLoadedRef = useRef(false);
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingWriteRef = useRef<number>(0);
   const seededRoomsRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+  const soundSettingsRef = useRef(soundSettings);
+  soundSettingsRef.current = soundSettings;
 
   const isMobileLayout =
     viewportPref === 'mobile' || (viewportPref === 'auto' && isNarrowViewport);
+
+  const showToast = useCallback((text: string, variant: 'default' | 'buzz' = 'default') => {
+    setToast({ text, variant });
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+    }, 2800);
+  }, []);
+
+  const updateSoundSettings = useCallback((next: SoundSettings) => {
+    setSoundSettings(next);
+    saveSoundSettings(next);
+  }, []);
+
+  const toggleAnimations = useCallback(
+    (enabled: boolean) => {
+      setAnimationsEnabled(enabled);
+      try {
+        localStorage.setItem(ANIMATIONS_STORAGE_KEY, String(enabled));
+      } catch {
+        // ignore
+      }
+      showToast(enabled ? 'UI animations & screen shake enabled' : 'UI animations disabled');
+    },
+    [showToast]
+  );
+
+  // Full-screen buzz shake + sound + toast
+  const triggerFullScreenBuzz = useCallback(
+    (senderLabel?: string, forceSound = false) => {
+      playActionSound('buzz', soundSettingsRef.current, forceSound);
+      setScreenBuzzing(false);
+      window.requestAnimationFrame(() => {
+        setScreenBuzzing(true);
+        window.setTimeout(() => setScreenBuzzing(false), 680);
+      });
+      showToast(
+        senderLabel ? `BUZZ!!! from ${senderLabel}` : 'BUZZ!!! Test Alert',
+        'buzz'
+      );
+    },
+    [showToast]
+  );
 
   // Track viewport resize cleanly
   useEffect(() => {
@@ -183,79 +292,164 @@ export function App() {
     ? allConversationsMap.get(activeConversationId) || null
     : null;
 
-  const triggerBuzzVisual = useCallback(() => {
-    setIsBuzzing(true);
-    playBuzzSound(soundEnabled);
-    window.setTimeout(() => setIsBuzzing(false), 540);
-  }, [soundEnabled]);
-
-  // Ensure user's Firestore profile exists and mark them Available
-  const ensureUserProfile = useCallback(async (signedInUser: User) => {
-    const ref = doc(db, 'profiles', signedInUser.uid);
-    try {
-      const snap = await getDoc(ref);
-      const safeName = Array.from((signedInUser.displayName || '').trim() || 'YaPoo Member')
-        .slice(0, 60)
-        .join('');
-      const safePhoto = (signedInUser.photoURL || '').slice(0, 500);
-      if (!snap.exists()) {
-        await setDoc(ref, {
-          uid: signedInUser.uid,
-          displayName: safeName,
-          handle: deriveHandle(signedInUser),
-          photoURL: safePhoto,
-          status: 'available',
-          statusMessage: 'New on YaPoo Messenger!',
-          lastSeenAt: serverTimestamp(),
-          createdAt: serverTimestamp(),
-        });
-      } else {
-        const existing = snap.data() as Partial<UserProfile>;
-        await updateDoc(ref, {
-          status: existing.status === 'offline' ? 'available' : existing.status || 'available',
-          photoURL: safePhoto || existing.photoURL || '',
-          lastSeenAt: serverTimestamp(),
-        });
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `profiles/${signedInUser.uid}`);
-    }
-  }, []);
-
-  // Seed default starter public rooms once when an authenticated user sees an empty rooms list
-  const seedDefaultRooms = useCallback(async (uid: string) => {
-    if (seededRoomsRef.current) return;
-    seededRoomsRef.current = true;
-    for (const starter of DEFAULT_ROOMS) {
-      const ref = doc(db, 'conversations', starter.id);
+  // Publish public PQ + ECDH key bundle to /userKeys/{uid}, reconciling monotonic keyVersion across devices
+  const publishUserKeyBundle = useCallback(
+    async (identity: StoredDeviceIdentity): Promise<StoredDeviceIdentity> => {
+      const ref = doc(db, 'userKeys', identity.uid);
+      let synced = identity;
       try {
-        const existing = await getDoc(ref);
-        if (!existing.exists()) {
+        const existingSnap = await getDoc(ref);
+        if (existingSnap.exists()) {
+          const remote = existingSnap.data() as Partial<UserKeyBundle>;
+          const remoteVer = typeof remote.keyVersion === 'number' ? remote.keyVersion : 1;
+          const sameKeys =
+            remote.pqPublicKey === identity.pqPublicKeyB64 &&
+            remote.ecdhPublicKey === identity.ecdhPublicKeyB64;
+          const nextVer = sameKeys
+            ? Math.max(identity.keyVersion, remoteVer)
+            : Math.max(identity.keyVersion, remoteVer + 1);
+          if (nextVer !== identity.keyVersion) {
+            synced = { ...identity, keyVersion: nextVer };
+            saveDeviceIdentity(synced);
+          }
+        }
+        await setDoc(ref, {
+          uid: synced.uid,
+          pqPublicKey: synced.pqPublicKeyB64,
+          ecdhPublicKey: synced.ecdhPublicKeyB64,
+          keyFingerprint: synced.keyFingerprint,
+          keyVersion: synced.keyVersion,
+          algorithm: PQ_ALGORITHM,
+          updatedAt: serverTimestamp(),
+        });
+        return synced;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `userKeys/${identity.uid}`);
+      }
+    },
+    []
+  );
+
+  // Write wrapped CEK keyBox for a recipient
+  const writeKeyBoxForRecipient = useCallback(
+    async (
+      conversationId: string,
+      cekBytes: Uint8Array,
+      senderUid: string,
+      recipientUid: string,
+      recipientBundle: { pqPublicKey: string; ecdhPublicKey: string; keyVersion: number }
+    ) => {
+      const envelope = await wrapConversationKey(
+        cekBytes,
+        recipientBundle.pqPublicKey,
+        recipientBundle.ecdhPublicKey,
+        conversationId,
+        recipientUid
+      );
+      const boxRef = doc(db, 'conversations', conversationId, 'keyBoxes', recipientUid);
+      await setDoc(boxRef, {
+        recipientUid,
+        senderUid,
+        keyVersion: recipientBundle.keyVersion,
+        algorithm: envelope.algorithm,
+        kemCiphertext: envelope.kemCiphertext,
+        ephemeralEcdhPub: envelope.ephemeralEcdhPub,
+        iv: envelope.iv,
+        wrappedKey: envelope.wrappedKey,
+        createdAt: serverTimestamp(),
+      });
+    },
+    []
+  );
+
+  // Ensure user's Firestore profile & PQ device identity exist
+  const ensureUserProfileAndKeys = useCallback(
+    async (signedInUser: User) => {
+      const localIdentity = await loadOrCreateDeviceIdentity(signedInUser.uid);
+      const identity = await publishUserKeyBundle(localIdentity);
+      setDeviceIdentity(identity);
+
+      const ref = doc(db, 'profiles', signedInUser.uid);
+      try {
+        const snap = await getDoc(ref);
+        const safeName = Array.from((signedInUser.displayName || '').trim() || 'YaPoo Member')
+          .slice(0, 60)
+          .join('');
+        const safePhoto = (signedInUser.photoURL || '').slice(0, 500);
+        if (!snap.exists()) {
           await setDoc(ref, {
-            type: 'room',
-            isPublic: true,
-            name: starter.name,
-            topic: starter.topic,
-            icon: starter.icon,
-            ownerId: uid,
-            participantIds: [uid],
-            lastMessageId: '',
-            lastMessageText: '',
-            lastMessageSender: '',
-            lastMessageSenderId: '',
-            lastMessageAt: serverTimestamp(),
+            uid: signedInUser.uid,
+            displayName: safeName,
+            handle: deriveHandle(signedInUser),
+            photoURL: safePhoto,
+            status: 'available',
+            statusMessage: 'Protected with Post-Quantum E2EE!',
+            lastSeenAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
+        } else {
+          const existing = snap.data() as Partial<UserProfile>;
+          await updateDoc(ref, {
+            status: existing.status === 'offline' ? 'available' : existing.status || 'available',
+            photoURL: safePhoto || existing.photoURL || '',
+            lastSeenAt: serverTimestamp(),
+          });
         }
-      } catch {
-        // Ignore race condition if another user created the starter room simultaneously
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `profiles/${signedInUser.uid}`);
       }
-    }
-  }, []);
+      return identity;
+    },
+    [publishUserKeyBundle]
+  );
+
+  // Seed default starter public rooms once when an authenticated user sees an empty rooms list
+  const seedDefaultRooms = useCallback(
+    async (uid: string, identity: StoredDeviceIdentity | null) => {
+      if (seededRoomsRef.current) return;
+      seededRoomsRef.current = true;
+      for (const starter of DEFAULT_ROOMS) {
+        const ref = doc(db, 'conversations', starter.id);
+        try {
+          const existing = await getDoc(ref);
+          if (!existing.exists()) {
+            await setDoc(ref, {
+              type: 'room',
+              isPublic: true,
+              name: starter.name,
+              topic: starter.topic,
+              icon: starter.icon,
+              ownerId: uid,
+              participantIds: [uid],
+              lastMessageId: '',
+              lastMessageText: '',
+              lastMessageSender: '',
+              lastMessageSenderId: '',
+              lastMessageAt: serverTimestamp(),
+              createdAt: serverTimestamp(),
+            });
+            if (identity) {
+              const cek = generateConversationKeyBytes();
+              cekCacheRef.current.set(starter.id, cek);
+              await writeKeyBoxForRecipient(starter.id, cek, uid, uid, {
+                pqPublicKey: identity.pqPublicKeyB64,
+                ecdhPublicKey: identity.ecdhPublicKeyB64,
+                keyVersion: identity.keyVersion,
+              });
+            }
+          }
+        } catch {
+          // Ignore race condition if another user created the starter room simultaneously
+        }
+      }
+    },
+    [writeKeyBoxForRecipient]
+  );
 
   // Main Auth + Scoped Firestore Subscriptions
   useEffect(() => {
     let unsubProfiles: Unsubscribe | null = null;
+    let unsubUserKeys: Unsubscribe | null = null;
     let unsubBuddies: Unsubscribe | null = null;
     let unsubRooms: Unsubscribe | null = null;
     let unsubDms: Unsubscribe | null = null;
@@ -263,10 +457,12 @@ export function App() {
 
     const cleanupDataListeners = () => {
       unsubProfiles?.();
+      unsubUserKeys?.();
       unsubBuddies?.();
       unsubRooms?.();
       unsubDms?.();
       unsubProfiles = null;
+      unsubUserKeys = null;
       unsubBuddies = null;
       unsubRooms = null;
       unsubDms = null;
@@ -283,20 +479,31 @@ export function App() {
 
       if (!currentUser) {
         setProfiles([]);
+        setUserKeysMap(new Map());
         setBuddies([]);
         setRooms([]);
         setDms([]);
         setOpenTabIds([]);
         setActiveConversationId(null);
-        setMessages([]);
+        setRawMessages([]);
+        setDecryptedMessages([]);
         setTypingUsers([]);
         setUnreadCounts({});
+        setDeviceIdentity(null);
+        cekCacheRef.current.clear();
         seededRoomsRef.current = false;
+        convInitLoadedRef.current = false;
+        convBuzzSeenRef.current.clear();
         return;
       }
 
       setAuthNotice(null);
-      ensureUserProfile(currentUser).catch(() => {});
+      let activeIdentity: StoredDeviceIdentity | null = null;
+      ensureUserProfileAndKeys(currentUser)
+        .then((id) => {
+          activeIdentity = id;
+        })
+        .catch(() => {});
 
       // Presence heartbeat every 60s
       heartbeatId = window.setInterval(() => {
@@ -315,7 +522,21 @@ export function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'profiles')
       );
 
-      // 2. Caller's personal buddy list
+      // 2. Public PQ + ECDH Key Directory (public keys only)
+      unsubUserKeys = onSnapshot(
+        collection(db, 'userKeys'),
+        (snap) => {
+          const map = new Map<string, UserKeyBundle>();
+          for (const d of snap.docs) {
+            const bundle = d.data() as UserKeyBundle;
+            map.set(bundle.uid, bundle);
+          }
+          setUserKeysMap(map);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'userKeys')
+      );
+
+      // 3. Caller's personal buddy list
       unsubBuddies = onSnapshot(
         query(collection(db, 'buddies'), where('ownerId', '==', currentUser.uid)),
         (snap) => {
@@ -328,7 +549,7 @@ export function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'buddies')
       );
 
-      // 3. Public chat rooms
+      // 4. Public chat rooms
       unsubRooms = onSnapshot(
         query(collection(db, 'conversations'), where('isPublic', '==', true)),
         (snap) => {
@@ -340,13 +561,13 @@ export function App() {
             .sort((a, b) => a.name.localeCompare(b.name));
           setRooms(list);
           if (list.length === 0) {
-            seedDefaultRooms(currentUser.uid).catch(() => {});
+            seedDefaultRooms(currentUser.uid, activeIdentity).catch(() => {});
           }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
       );
 
-      // 4. Caller's private direct messages (single-field index, filtered client-side)
+      // 5. Caller's private direct messages (single-field index, filtered client-side)
       unsubDms = onSnapshot(
         query(
           collection(db, 'conversations'),
@@ -360,6 +581,28 @@ export function App() {
             }))
             .filter((c) => c.type === 'dm' && !c.isPublic);
           setDms(list);
+
+          // Shake screen even when a buddy buzzes you in a background DM!
+          if (!convInitLoadedRef.current) {
+            convInitLoadedRef.current = true;
+            for (const c of list) {
+              if (c.lastMessageId) convBuzzSeenRef.current.set(c.id, c.lastMessageId);
+            }
+          } else {
+            for (const c of list) {
+              const prevId = convBuzzSeenRef.current.get(c.id);
+              if (c.lastMessageId && c.lastMessageId !== prevId) {
+                convBuzzSeenRef.current.set(c.id, c.lastMessageId);
+                if (
+                  c.lastMessageText === 'BUZZ!!!' &&
+                  c.lastMessageSenderId !== currentUser.uid &&
+                  c.id !== activeConversationId
+                ) {
+                  triggerFullScreenBuzz(c.lastMessageSender || 'a buddy');
+                }
+              }
+            }
+          }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
       );
@@ -369,12 +612,136 @@ export function App() {
       cleanupDataListeners();
       unsubAuth();
     };
-  }, [ensureUserProfile, seedDefaultRooms]);
+  }, [ensureUserProfileAndKeys, seedDefaultRooms, triggerFullScreenBuzz, activeConversationId]);
+
+  // Active Conversation Key Exchange (PQ ML-KEM-768 + ECDH P-256)
+  useEffect(() => {
+    if (!user || !activeConversationId || !deviceIdentity) {
+      setIsSyncingKey(false);
+      return;
+    }
+
+    const convId = activeConversationId;
+    const myBoxRef = doc(db, 'conversations', convId, 'keyBoxes', user.uid);
+    let cancelled = false;
+
+    setIsSyncingKey(!cekCacheRef.current.has(convId));
+
+    const unsubKeyBox = onSnapshot(
+      myBoxRef,
+      async (snap) => {
+        if (cancelled) return;
+        if (snap.exists()) {
+          const box = snap.data() as ConversationKeyBox;
+          try {
+            const cek = await unwrapConversationKey(
+              {
+                kemCiphertext: box.kemCiphertext,
+                ephemeralEcdhPub: box.ephemeralEcdhPub,
+                iv: box.iv,
+                wrappedKey: box.wrappedKey,
+                algorithm: box.algorithm,
+              },
+              deviceIdentity,
+              convId
+            );
+            if (!cancelled) {
+              cekCacheRef.current.set(convId, cek);
+              setIsSyncingKey(false);
+              setActiveCekVersion((v) => v + 1);
+              // Clean up any pending keyRequest once unlocked
+              deleteDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid)).catch(() => {});
+            }
+          } catch {
+            // KeyBox was wrapped for an older keyVersion on another device -> request re-wrap
+            if (!cancelled) {
+              setIsSyncingKey(true);
+              setDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid), {
+                uid: user.uid,
+                keyVersion: deviceIdentity.keyVersion,
+                requestedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+          }
+        } else {
+          // No keyBox yet for this user in this conversation
+          const conv = allConversationsMap.get(convId);
+          if (conv && conv.ownerId === user.uid && !conv.lastMessageId) {
+            // Conversation owner initializing a brand-new conversation's key
+            try {
+              const cek = generateConversationKeyBytes();
+              cekCacheRef.current.set(convId, cek);
+              await writeKeyBoxForRecipient(convId, cek, user.uid, user.uid, {
+                pqPublicKey: deviceIdentity.pqPublicKeyB64,
+                ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
+                keyVersion: deviceIdentity.keyVersion,
+              });
+              // If DM, wrap for partner too if their PQ key is published
+              if (conv.type === 'dm') {
+                const otherUid = conv.participantIds.find((id) => id !== user.uid);
+                const otherBundle = otherUid ? userKeysMap.get(otherUid) : null;
+                if (otherUid && otherBundle) {
+                  await writeKeyBoxForRecipient(convId, cek, user.uid, otherUid, otherBundle);
+                }
+              }
+              if (!cancelled) {
+                setIsSyncingKey(false);
+                setActiveCekVersion((v) => v + 1);
+              }
+            } catch {
+              if (!cancelled) setIsSyncingKey(false);
+            }
+          } else {
+            // Request the room/DM key from an existing key-holder
+            setIsSyncingKey(true);
+            setDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid), {
+              uid: user.uid,
+              keyVersion: deviceIdentity.keyVersion,
+              requestedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `conversations/${convId}/keyBoxes/${user.uid}`)
+    );
+
+    // Fulfill incoming keyRequests from other members when we hold the CEK
+    const unsubKeyRequests = onSnapshot(
+      collection(db, 'conversations', convId, 'keyRequests'),
+      async (snap) => {
+        if (cancelled) return;
+        const myCek = cekCacheRef.current.get(convId);
+        if (!myCek) return;
+        for (const d of snap.docs) {
+          const req = d.data() as ConversationKeyRequest;
+          if (req.uid === user.uid) continue;
+          const targetBundle = userKeysMap.get(req.uid);
+          if (!targetBundle) continue;
+          try {
+            await writeKeyBoxForRecipient(convId, myCek, user.uid, req.uid, targetBundle);
+            await deleteDoc(doc(db, 'conversations', convId, 'keyRequests', req.uid)).catch(() => {});
+          } catch {
+            // Another online member may have fulfilled it concurrently
+          }
+        }
+      },
+      () => {
+        // Ignore transient permission errors during room deletion
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsubKeyBox();
+      unsubKeyRequests();
+    };
+  }, [user, activeConversationId, deviceIdentity, allConversationsMap, userKeysMap, writeKeyBoxForRecipient]);
 
   // Active conversation messages + typing subscriptions
   useEffect(() => {
     if (!user || !activeConversationId) {
-      setMessages([]);
+      setRawMessages([]);
+      setDecryptedMessages([]);
       setTypingUsers([]);
       lastMessageSeenRef.current = null;
       return;
@@ -389,7 +756,7 @@ export function App() {
           id: d.id,
           ...(d.data() as Omit<ChatMessage, 'id'>),
         }));
-        setMessages(list);
+        setRawMessages(list);
 
         const latest = list[list.length - 1];
         if (initialLoad) {
@@ -398,9 +765,9 @@ export function App() {
         } else if (latest && latest.id !== lastMessageSeenRef.current) {
           lastMessageSeenRef.current = latest.id;
           if (latest.kind === 'buzz') {
-            triggerBuzzVisual();
+            triggerFullScreenBuzz(latest.senderName);
           } else if (latest.senderId !== user.uid) {
-            playMessageChime(soundEnabled);
+            playActionSound('incomingMessage', soundSettingsRef.current);
           }
         }
       },
@@ -428,13 +795,64 @@ export function App() {
       unsubMessages();
       unsubTyping();
     };
-  }, [user, activeConversationId, soundEnabled, triggerBuzzVisual]);
+  }, [user, activeConversationId, triggerFullScreenBuzz]);
+
+  // Decrypt active conversation messages client-side with AES-256-GCM
+  useEffect(() => {
+    if (!activeConversationId) {
+      setDecryptedMessages([]);
+      return;
+    }
+    const convId = activeConversationId;
+    const cek = cekCacheRef.current.get(convId) || null;
+    let cancelled = false;
+
+    Promise.all(
+      rawMessages.map(async (msg): Promise<DecryptedChatMessage> => {
+        if (msg.kind === 'buzz') {
+          return { ...msg, displayText: 'BUZZ!!!', decryptionState: 'plaintext' };
+        }
+        if (msg.encrypted && msg.ciphertext && msg.iv) {
+          if (!cek) {
+            return {
+              ...msg,
+              displayText: '🔒 Encrypted with ML-KEM-768 (waiting for key sync)',
+              decryptionState: 'locked',
+            };
+          }
+          try {
+            const plain = await decryptMessagePayload(
+              cek,
+              msg.ciphertext,
+              msg.iv,
+              convId,
+              msg.senderId
+            );
+            return { ...msg, displayText: plain, decryptionState: 'decrypted' };
+          } catch {
+            return {
+              ...msg,
+              displayText: '🔒 Encrypted with a different device key — restore backup in Settings',
+              decryptionState: 'locked',
+            };
+          }
+        }
+        return { ...msg, displayText: msg.text, decryptionState: 'plaintext' };
+      })
+    ).then((resolved) => {
+      if (!cancelled) setDecryptedMessages(resolved);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [rawMessages, activeConversationId, activeCekVersion]);
 
   const requireAuth = useCallback(async (): Promise<User | null> => {
     if (auth.currentUser) return auth.currentUser;
     const result = await signInWithGoogle();
     if (result.user) {
-      playSignInChime(soundEnabled);
+      playActionSound('signIn', soundSettingsRef.current);
       setAuthNotice(null);
       return result.user;
     }
@@ -445,7 +863,7 @@ export function App() {
       });
     }
     return null;
-  }, [soundEnabled]);
+  }, []);
 
   const handleSignInClick = useCallback(async () => {
     await requireAuth();
@@ -502,7 +920,7 @@ export function App() {
             type: 'dm',
             isPublic: false,
             name: Array.from(target.displayName).slice(0, 80).join(''),
-            topic: 'Private Direct Message',
+            topic: 'Private Post-Quantum Encrypted Chat',
             icon: '',
             ownerId: current.uid,
             participantIds: [current.uid, target.uid].sort(),
@@ -513,13 +931,27 @@ export function App() {
             lastMessageAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
+          // Immediately generate & wrap a 256-bit DM key for both participants via ML-KEM-768 + ECDH
+          if (deviceIdentity) {
+            const cek = generateConversationKeyBytes();
+            cekCacheRef.current.set(dmId, cek);
+            await writeKeyBoxForRecipient(dmId, cek, current.uid, current.uid, {
+              pqPublicKey: deviceIdentity.pqPublicKeyB64,
+              ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
+              keyVersion: deviceIdentity.keyVersion,
+            });
+            const targetKeys = userKeysMap.get(target.uid);
+            if (targetKeys) {
+              await writeKeyBoxForRecipient(dmId, cek, current.uid, target.uid, targetKeys);
+            }
+          }
         }
         openConversation(dmId);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `conversations/${dmId}`);
       }
     },
-    [requireAuth, openConversation]
+    [requireAuth, openConversation, deviceIdentity, userKeysMap, writeKeyBoxForRecipient]
   );
 
   const handleCreateRoom = useCallback(
@@ -542,12 +974,32 @@ export function App() {
           lastMessageAt: serverTimestamp(),
           createdAt: serverTimestamp(),
         });
+        if (deviceIdentity) {
+          const cek = generateConversationKeyBytes();
+          cekCacheRef.current.set(created.id, cek);
+          await writeKeyBoxForRecipient(created.id, cek, current.uid, current.uid, {
+            pqPublicKey: deviceIdentity.pqPublicKeyB64,
+            ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
+            keyVersion: deviceIdentity.keyVersion,
+          });
+          // Pre-wrap for currently registered members so they can join seamlessly
+          const entries = Array.from(userKeysMap.values()).filter((b) => b.uid !== current.uid).slice(0, 20);
+          await Promise.all(
+            entries.map((bundle) =>
+              writeKeyBoxForRecipient(created.id, cek, current.uid, bundle.uid, bundle).catch(
+                () => {}
+              )
+            )
+          );
+        }
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(`Created encrypted room "${name}"`);
         openConversation(created.id);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'conversations');
       }
     },
-    [requireAuth, openConversation]
+    [requireAuth, openConversation, deviceIdentity, userKeysMap, writeKeyBoxForRecipient, showToast]
   );
 
   const handleDeleteRoom = useCallback(
@@ -557,11 +1009,12 @@ export function App() {
         await deleteDoc(doc(db, 'conversations', conversationId));
         closeTab(conversationId);
         setMobileShowingChat(false);
+        showToast('Chat room deleted');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `conversations/${conversationId}`);
       }
     },
-    [closeTab]
+    [closeTab, showToast]
   );
 
   const handleAddBuddy = useCallback(
@@ -588,47 +1041,66 @@ export function App() {
             createdAt: serverTimestamp(),
           });
         }
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(`Added ${target.displayName} to ${safeGroup}`);
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `buddies/${buddyId}`);
+      }
+    },
+    [requireAuth, showToast]
+  );
+
+  const handleRemoveBuddy = useCallback(
+    async (buddyId: string) => {
+      if (!auth.currentUser) return;
+      try {
+        await deleteDoc(doc(db, 'buddies', buddyId));
+        showToast('Removed buddy from list');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `buddies/${buddyId}`);
+      }
+    },
+    [showToast]
+  );
+
+  const handleUpdateStatus = useCallback(
+    async (status: PresenceStatus) => {
+      const current = await requireAuth();
+      if (!current) return;
+      try {
+        await updateDoc(doc(db, 'profiles', current.uid), {
+          status,
+          lastSeenAt: serverTimestamp(),
+        });
+        setStatusPulse(false);
+        window.requestAnimationFrame(() => {
+          setStatusPulse(true);
+          window.setTimeout(() => setStatusPulse(false), 600);
+        });
+        playActionSound('buddyAction', soundSettingsRef.current);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
       }
     },
     [requireAuth]
   );
 
-  const handleRemoveBuddy = useCallback(async (buddyId: string) => {
-    if (!auth.currentUser) return;
-    try {
-      await deleteDoc(doc(db, 'buddies', buddyId));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `buddies/${buddyId}`);
-    }
-  }, []);
-
-  const handleUpdateStatus = useCallback(async (status: PresenceStatus) => {
-    const current = await requireAuth();
-    if (!current) return;
-    try {
-      await updateDoc(doc(db, 'profiles', current.uid), {
-        status,
-        lastSeenAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
-    }
-  }, [requireAuth]);
-
-  const handleUpdateStatusMessage = useCallback(async (statusMessage: string) => {
-    const current = await requireAuth();
-    if (!current) return;
-    try {
-      await updateDoc(doc(db, 'profiles', current.uid), {
-        statusMessage: statusMessage.slice(0, 140),
-        lastSeenAt: serverTimestamp(),
-      });
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
-    }
-  }, [requireAuth]);
+  const handleUpdateStatusMessage = useCallback(
+    async (statusMessage: string) => {
+      const current = await requireAuth();
+      if (!current) return;
+      try {
+        await updateDoc(doc(db, 'profiles', current.uid), {
+          statusMessage: statusMessage.slice(0, 140),
+          lastSeenAt: serverTimestamp(),
+        });
+        showToast('Status message updated');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
+      }
+    },
+    [requireAuth, showToast]
+  );
 
   const handleSaveProfile = useCallback(
     async (displayName: string, handle: string, statusMessage: string) => {
@@ -641,11 +1113,13 @@ export function App() {
           statusMessage,
           lastSeenAt: serverTimestamp(),
         });
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast('Profile saved');
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
       }
     },
-    [requireAuth]
+    [requireAuth, showToast]
   );
 
   const clearTypingIndicator = useCallback(async (convId: string, uid: string) => {
@@ -660,7 +1134,11 @@ export function App() {
     if (!auth.currentUser || !activeConversationId) return;
     const uid = auth.currentUser.uid;
     const convId = activeConversationId;
-    const senderName = (myProfile?.displayName || auth.currentUser.displayName || 'YaPoo Member').slice(0, 60);
+    const senderName = Array.from(
+      (myProfile?.displayName || auth.currentUser.displayName || '').trim() || 'YaPoo Member'
+    )
+      .slice(0, 60)
+      .join('');
     const now = Date.now();
 
     if (now - lastTypingWriteRef.current > 2500) {
@@ -684,6 +1162,12 @@ export function App() {
     async (text: string) => {
       const current = await requireAuth();
       if (!current || !activeConversationId) return;
+      const cek = cekCacheRef.current.get(activeConversationId);
+      if (!cek) {
+        showToast('Waiting for post-quantum encryption key exchange...');
+        return;
+      }
+
       const senderName = Array.from(
         (myProfile?.displayName || current.displayName || '').trim() || 'YaPoo Member'
       )
@@ -692,7 +1176,13 @@ export function App() {
       const senderPhoto = (myProfile?.photoURL || current.photoURL || '').slice(0, 500);
       const cleanText = Array.from(text.trim()).slice(0, 1500).join('');
       if (!cleanText) return;
-      const previewText = Array.from(cleanText).slice(0, 200).join('');
+
+      const encryptedPayload = await encryptMessagePayload(
+        cek,
+        cleanText,
+        activeConversationId,
+        current.uid
+      );
 
       const msgPath = `conversations/${activeConversationId}/messages`;
       try {
@@ -702,31 +1192,40 @@ export function App() {
           senderId: current.uid,
           senderName,
           senderPhotoURL: senderPhoto,
-          text: cleanText,
+          text: ENCRYPTED_PLACEHOLDER,
           kind: 'text',
+          encrypted: true,
+          ciphertext: encryptedPayload.ciphertext,
+          iv: encryptedPayload.iv,
+          encryptionAlg: encryptedPayload.encryptionAlg,
           createdAt: serverTimestamp(),
         });
         batch.update(doc(db, 'conversations', activeConversationId), {
           lastMessageId: msgRef.id,
-          lastMessageText: previewText,
+          lastMessageText: ENCRYPTED_PLACEHOLDER,
           lastMessageSender: senderName,
           lastMessageSenderId: current.uid,
           lastMessageAt: serverTimestamp(),
         });
         await batch.commit();
+        playActionSound('outgoingMessage', soundSettingsRef.current);
         clearTypingIndicator(activeConversationId, current.uid);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, msgPath);
       }
     },
-    [requireAuth, activeConversationId, myProfile, clearTypingIndicator]
+    [requireAuth, activeConversationId, myProfile, clearTypingIndicator, showToast]
   );
 
   const handleSendBuzz = useCallback(async () => {
     if (buzzCooldown > 0) return;
     const current = await requireAuth();
     if (!current || !activeConversationId) return;
-    const senderName = (myProfile?.displayName || current.displayName || 'YaPoo Member').slice(0, 60);
+    const senderName = Array.from(
+      (myProfile?.displayName || current.displayName || '').trim() || 'YaPoo Member'
+    )
+      .slice(0, 60)
+      .join('');
     const senderPhoto = (myProfile?.photoURL || current.photoURL || '').slice(0, 500);
     const msgPath = `conversations/${activeConversationId}/messages`;
 
@@ -740,6 +1239,10 @@ export function App() {
         senderPhotoURL: senderPhoto,
         text: 'BUZZ!!!',
         kind: 'buzz',
+        encrypted: false,
+        ciphertext: '',
+        iv: '',
+        encryptionAlg: '',
         createdAt: serverTimestamp(),
       });
       batch.update(doc(db, 'conversations', activeConversationId), {
@@ -768,11 +1271,76 @@ export function App() {
     [activeConversationId]
   );
 
+  const handleExportKeyBackup = useCallback(() => {
+    if (!deviceIdentity) return;
+    const blob = new Blob([JSON.stringify(deviceIdentity, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `yapoo-pq-key-v${deviceIdentity.keyVersion}-${deviceIdentity.keyFingerprint}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('Downloaded post-quantum key backup');
+  }, [deviceIdentity, showToast]);
+
+  const handleImportKeyBackup = useCallback(
+    async (jsonText: string) => {
+      if (!user) return;
+      const restored = await validateImportedIdentity(user.uid, jsonText);
+      cekCacheRef.current.clear();
+      const synced = await publishUserKeyBundle(restored);
+      setDeviceIdentity(synced);
+      setActiveCekVersion((v) => v + 1);
+      playActionSound('buddyAction', soundSettingsRef.current);
+    },
+    [user, publishUserKeyBundle]
+  );
+
+  const handleRotateKeys = useCallback(async () => {
+    if (!user) return;
+    const nextVersion = (deviceIdentity?.keyVersion || 1) + 1;
+    const rotated = await generateDeviceIdentity(user.uid, nextVersion);
+    const synced = await publishUserKeyBundle(rotated);
+    setDeviceIdentity(synced);
+
+    // Re-wrap all cached conversation keys to the newly rotated device keypair
+    for (const [convId, cek] of cekCacheRef.current.entries()) {
+      await writeKeyBoxForRecipient(convId, cek, user.uid, user.uid, {
+        pqPublicKey: synced.pqPublicKeyB64,
+        ecdhPublicKey: synced.ecdhPublicKeyB64,
+        keyVersion: synced.keyVersion,
+      }).catch(() => {});
+    }
+    setActiveCekVersion((v) => v + 1);
+    playActionSound('buddyAction', soundSettingsRef.current);
+  }, [user, deviceIdentity, publishUserKeyBundle, writeKeyBoxForRecipient]);
+
   const totalUnread = Object.values(unreadCounts).reduce((sum, n) => sum + n, 0);
   const existingBuddyUids = useMemo(
     () => new Set(buddies.map((b) => b.contactUid)),
     [buddies]
   );
+
+  const activePartnerSecurity = useMemo(() => {
+    if (!activeConversation || activeConversation.type !== 'dm' || !user) return null;
+    const otherUid = activeConversation.participantIds.find((id) => id !== user.uid);
+    if (!otherUid) return null;
+    const partnerProfile = profilesMap.get(otherUid);
+    const partnerKeys = userKeysMap.get(otherUid);
+    return {
+      displayName: partnerProfile?.displayName || activeConversation.name,
+      fingerprint: partnerKeys?.keyFingerprint || null,
+      algorithm: partnerKeys?.algorithm || PQ_ALGORITHM,
+    };
+  }, [activeConversation, user, profilesMap, userKeysMap]);
+
+  const hasActiveCek = Boolean(
+    activeConversationId && cekCacheRef.current.has(activeConversationId)
+  );
+  // Depend on activeCekVersion so React re-renders once CEK unwraps
+  void activeCekVersion;
 
   const showSidebarPane = !isMobileLayout || !mobileShowingChat;
   const showChatPane = !isMobileLayout || mobileShowingChat;
@@ -781,9 +1349,11 @@ export function App() {
     <div
       className={`app-shell ${viewportPref === 'mobile' ? 'preview-mobile' : ''} ${
         isMobileLayout ? 'is-mobile-layout' : ''
-      }`}
+      } ${!animationsEnabled ? 'animations-disabled' : ''}`}
     >
-      <div className="app-frame">
+      <div className={`app-frame ${screenBuzzing ? 'screen-buzzing' : ''}`}>
+        {screenBuzzing && <div className="buzz-flash-overlay" aria-hidden="true" />}
+
         {/* Top Messenger Chrome */}
         <header className="topbar">
           <div className="brand-lockup">
@@ -792,7 +1362,7 @@ export function App() {
               <h1 className="brand-title">
                 YaPoo<span className="brand-bang">!</span> Messenger
               </h1>
-              <span className="brand-tagline">Desktop &amp; Mobile Instant Messaging</span>
+              <span className="brand-tagline">Post-Quantum Encrypted · Desktop &amp; Mobile</span>
             </div>
           </div>
 
@@ -802,9 +1372,7 @@ export function App() {
               <button
                 type="button"
                 className={`view-toggle-btn ${!isMobileLayout ? 'active' : ''}`}
-                onClick={() => {
-                  setViewportPref('desktop');
-                }}
+                onClick={() => setViewportPref('desktop')}
                 title="Desktop Workbench View"
                 id="mode-desktop-btn"
               >
@@ -827,12 +1395,25 @@ export function App() {
             <button
               type="button"
               className="topbar-icon-btn"
-              onClick={() => setSoundEnabled((prev) => !prev)}
-              title={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
-              aria-label={soundEnabled ? 'Mute sound effects' : 'Enable sound effects'}
+              onClick={() =>
+                updateSoundSettings({ ...soundSettings, enabled: !soundSettings.enabled })
+              }
+              title={soundSettings.enabled ? 'Mute sound effects' : 'Enable sound effects'}
+              aria-label={soundSettings.enabled ? 'Mute sound effects' : 'Enable sound effects'}
               id="toggle-sound-btn"
             >
-              {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+              {soundSettings.enabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={() => setSettingsModalTab('sounds')}
+              title="Sound, Animation & Post-Quantum Encryption Settings"
+              aria-label="Open Settings"
+              id="open-settings-btn"
+            >
+              <Settings size={16} />
             </button>
 
             {authReady && user ? (
@@ -904,14 +1485,22 @@ export function App() {
               isMobileLayout={isMobileLayout}
               mobileTab={mobileTab}
               myProfile={myProfile}
+              statusPulse={statusPulse}
               profilesMap={profilesMap}
               buddies={buddies}
               rooms={rooms}
               dms={dms}
               activeConversationId={activeConversationId}
               unreadCounts={unreadCounts}
-              soundEnabled={soundEnabled}
-              onToggleSound={() => setSoundEnabled((prev) => !prev)}
+              soundEnabled={soundSettings.enabled}
+              animationsEnabled={animationsEnabled}
+              myKeyFingerprint={deviceIdentity?.keyFingerprint || null}
+              onToggleSound={() =>
+                updateSoundSettings({ ...soundSettings, enabled: !soundSettings.enabled })
+              }
+              onToggleAnimations={toggleAnimations}
+              onTestBuzz={() => triggerFullScreenBuzz(undefined, true)}
+              onOpenSettings={(tab) => setSettingsModalTab(tab)}
               onSignIn={handleSignInClick}
               onSignOut={handleSignOut}
               onUpdateStatus={handleUpdateStatus}
@@ -939,11 +1528,12 @@ export function App() {
               profilesMap={profilesMap}
               openTabs={openTabs}
               activeConversation={activeConversation}
-              messages={messages}
+              messages={decryptedMessages}
               typingUsers={typingUsers}
               unreadCounts={unreadCounts}
-              isBuzzing={isBuzzing}
               buzzCooldownSeconds={buzzCooldown}
+              hasEncryptionKey={hasActiveCek}
+              isSyncingKey={isSyncingKey}
               onSelectTab={openConversation}
               onCloseTab={closeTab}
               onMobileBack={() => setMobileShowingChat(false)}
@@ -960,6 +1550,7 @@ export function App() {
                 const authed = await requireAuth();
                 if (authed) setShowCreateRoom(true);
               }}
+              onOpenSecuritySettings={() => setSettingsModalTab('security')}
             />
           )}
         </div>
@@ -977,7 +1568,42 @@ export function App() {
         )}
       </div>
 
+      {/* Action / Buzz Toast */}
+      {toast && (
+        <div
+          className={`action-toast ${toast.variant === 'buzz' ? 'buzz' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
+          {toast.variant === 'buzz' ? (
+            <BellRing size={15} />
+          ) : toast.text.includes('encrypted') ? (
+            <ShieldCheck size={15} />
+          ) : (
+            <Sparkles size={15} />
+          )}
+          <span>{toast.text}</span>
+        </div>
+      )}
+
       {/* Modals */}
+      {settingsModalTab && (
+        <SettingsModal
+          initialTab={settingsModalTab}
+          soundSettings={soundSettings}
+          animationsEnabled={animationsEnabled}
+          deviceIdentity={deviceIdentity}
+          partnerSecurity={activePartnerSecurity}
+          onUpdateSoundSettings={updateSoundSettings}
+          onToggleAnimations={toggleAnimations}
+          onTestBuzz={() => triggerFullScreenBuzz(undefined, true)}
+          onExportKeyBackup={handleExportKeyBackup}
+          onImportKeyBackup={handleImportKeyBackup}
+          onRotateKeys={handleRotateKeys}
+          onClose={() => setSettingsModalTab(null)}
+        />
+      )}
+
       {showCreateRoom && (
         <CreateRoomModal
           onClose={() => setShowCreateRoom(false)}

@@ -10,13 +10,21 @@ rules_version = '2';
 //    - statusMessage: string (required, size <= 140)
 //    - lastSeenAt: timestamp (required, == request.time on write)
 //    - createdAt: timestamp (required, immutable, == request.time on create)
-// 2. Collection buddies (ID: {ownerId}_{contactUid}) -> fields:
+// 2. Collection userKeys (ID: {uid}) -> public ML-KEM-768 + ECDH P-256 keys ONLY (private keys stay on device):
+//    - uid: string (required, immutable, == {uid}, size <= 128)
+//    - pqPublicKey: string (required, base64 ML-KEM-768 public key, 1000..2000)
+//    - ecdhPublicKey: string (required, base64 SPKI ECDH P-256 public key, 80..300)
+//    - keyFingerprint: string (required, 19 chars, ^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$)
+//    - keyVersion: int (required, 1..10000, non-decreasing on update)
+//    - algorithm: string (required, == 'ML-KEM-768+ECDH-P256-AES-256-GCM')
+//    - updatedAt: timestamp (required, == request.time)
+// 3. Collection buddies (ID: {ownerId}_{contactUid}) -> fields:
 //    - ownerId: string (required, immutable, == request.auth.uid, size <= 128)
 //    - contactUid: string (required, immutable, != ownerId, existing profile, size <= 128)
 //    - group: string (required, 1..40)
 //    - nickname: string (required, size <= 60)
 //    - createdAt: timestamp (required, immutable, == request.time on create)
-// 3. Collection conversations (ID: {conversationId}; DMs use canonical dm_{uidA}_{uidB} with uidA < uidB; rooms forbidden from ^dm_) -> fields:
+// 4. Collection conversations (ID: {conversationId}; DMs use canonical dm_{uidA}_{uidB} with uidA < uidB; rooms forbidden from ^dm_) -> fields:
 //    - type: string (required, immutable, enum: room, dm)
 //    - isPublic: bool (required, immutable; true for room, false for dm)
 //    - name: string (required, 1..80)
@@ -25,47 +33,75 @@ rules_version = '2';
 //    - ownerId: string (required, immutable, == request.auth.uid on create, size <= 128)
 //    - participantIds: list<string> (required, immutable; [uid] on room create; 2 sorted unique UIDs on dm)
 //    - lastMessageId: string (required, '' on create, size <= 128)
-//    - lastMessageText: string (required, '' on create, size <= 200)
+//    - lastMessageText: string (required, '' on create, '🔒 Encrypted message' or 'BUZZ!!!' on update, size <= 200)
 //    - lastMessageSender: string (required, '' on create, size <= 60)
 //    - lastMessageSenderId: string (required, '' on create, size <= 128)
 //    - lastMessageAt: timestamp (required, == request.time on create/summary update)
 //    - createdAt: timestamp (required, immutable, == request.time on create)
-// 4. Subcollection conversations/{conversationId}/messages/{messageId} -> fields:
+// 5. Subcollection conversations/{conversationId}/keyBoxes/{recipientUid} -> hybrid PQ wrapped AES-256-GCM conversation key:
+//    - recipientUid: string (required, immutable, == {recipientUid}, size <= 128)
+//    - senderUid: string (required, == request.auth.uid, size <= 128)
+//    - keyVersion: int (required, 1..10000)
+//    - algorithm: string (required, == 'ML-KEM-768+ECDH-P256-AES-256-GCM')
+//    - kemCiphertext: string (required, 1000..2000)
+//    - ephemeralEcdhPub: string (required, 80..300)
+//    - iv: string (required, 12..32)
+//    - wrappedKey: string (required, 32..160)
+//    - createdAt: timestamp (required, == request.time)
+// 6. Subcollection conversations/{conversationId}/keyRequests/{uid} -> member request for wrapped conversation key:
+//    - uid: string (required, == {uid} == request.auth.uid, size <= 128)
+//    - keyVersion: int (required, 1..10000)
+//    - requestedAt: timestamp (required, == request.time)
+// 7. Subcollection conversations/{conversationId}/messages/{messageId} -> E2EE message or BUZZ!!!:
 //    - senderId: string (required, == request.auth.uid, size <= 128)
 //    - senderName: string (required, 1..60)
 //    - senderPhotoURL: string (required, empty or valid http/https URL, size <= 500)
-//    - text: string (required, 1..1500)
+//    - text: string (required; '🔒 Encrypted message' when kind == 'text', 'BUZZ!!!' when kind == 'buzz')
 //    - kind: string (required, enum: text, buzz)
+//    - encrypted: bool (required; true when kind == 'text', false when kind == 'buzz')
+//    - ciphertext: string (required; 16..8192 when encrypted == true, '' when false)
+//    - iv: string (required; 12..32 when encrypted == true, '' when false)
+//    - encryptionAlg: string (required; 'ML-KEM-768+ECDH-P256-AES-256-GCM' when encrypted == true, '' when false)
 //    - createdAt: timestamp (required, == request.time on create)
-// 5. Subcollection conversations/{conversationId}/typing/{uid} -> fields:
+// 8. Subcollection conversations/{conversationId}/typing/{uid} -> fields:
 //    - uid: string (required, == {uid} == request.auth.uid, size <= 128)
 //    - displayName: string (required, 1..60)
 //    - updatedAt: timestamp (required, == request.time)
 //
 // Access Matrix:
 // - profiles/{uid}:
-//     get/list: any authenticated user (PII-free directory for buddy search & presence)
-//     create/update: owner (uid == request.auth.uid) with schema + immutability validation
-//     delete: owner (uid == request.auth.uid)
+//     get/list: any authenticated user (PII-free directory)
+//     create/update/delete: owner (uid == request.auth.uid)
+// - userKeys/{uid}:
+//     get/list: any authenticated user (public ML-KEM-768 + ECDH P-256 keys only)
+//     create/update/delete: owner (uid == request.auth.uid)
 // - buddies/{buddyId}:
-//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
-//     create/update: owner (ownerId == request.auth.uid) with schema + contact existence check
+//     get: owner (or null doc with caller's own {uid}_{otherUid} prefix)
+//     list/create/update/delete: owner (ownerId == request.auth.uid)
 // - conversations/{conversationId}:
-//     get: authenticated user where doc exists and (isPublic == true OR uid in participantIds), OR doc is null and ID is caller's own canonical DM ID or one of the 3 starter room IDs
-//     list: authenticated user where isPublic == true OR request.auth.uid in participantIds
-//     create: authenticated owner (ownerId == request.auth.uid) with safe empty summary initial state and strict DM/room ID namespace separation
-//     update: (a) room owner editing only name/topic/icon, OR
-//             (b) authorized member atomic batch summary update paired with child message create via existsAfter/getAfter
-//     delete: room owner only (resource.data.type == 'room' && resource.data.ownerId == request.auth.uid)
+//     get: authenticated member / public room (or null doc for own canonical DM ID or 3 starter room IDs)
+//     list: authenticated where isPublic == true OR uid in participantIds
+//     create: authenticated owner with empty initial summary & strict DM/room ID separation
+//     update: (a) room owner editing name/topic/icon, OR (b) authorized member atomic batch summary paired with child message create
+//     delete: room owner only (type == 'room' && ownerId == request.auth.uid)
+// - conversations/{conversationId}/keyBoxes/{recipientUid}:
+//     get: recipientUid == request.auth.uid (and member of conversation)
+//     list: denied (only single-doc recipient reads)
+//     create: conversation member (self-init, owner, or existing keyBox holder) wrapping for a valid conversation member with published userKeys
+//     update: self-rekey (recipientUid == request.auth.uid), OR existing keyBox holder fulfilling an active keyRequests/{recipientUid} with newer keyVersion
+//     delete: owner (recipientUid == request.auth.uid)
+// - conversations/{conversationId}/keyRequests/{uid}:
+//     get/list: conversation members
+//     create/update: owner (uid == request.auth.uid) who has conversation access
+//     delete: owner (uid == request.auth.uid) OR existing keyBox holder after fulfilling
 // - conversations/{conversationId}/messages/{messageId}:
-//     get/list: authenticated user with access to parent conversation
-//     create: authenticated member with senderId == request.auth.uid atomically paired with parent summary update via existsAfter/getAfter
-//     update: denied (messages are immutable)
-//     delete: message sender (resource.data.senderId == request.auth.uid)
+//     get/list: conversation members
+//     create: conversation member with senderId == request.auth.uid, mandatory PQ-E2EE for text messages, atomically paired with parent summary update
+//     update: denied
+//     delete: sender (resource.data.senderId == request.auth.uid)
 // - conversations/{conversationId}/typing/{uid}:
-//     get/list: authenticated user with access to parent conversation
-//     create/update: owner (uid == request.auth.uid) with access to parent conversation
-//     delete: owner (uid == request.auth.uid)
+//     get/list: conversation members
+//     create/update/delete: owner (uid == request.auth.uid)
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -110,6 +146,25 @@ service cloud.firestore {
         data.statusMessage is string && data.statusMessage.size() <= 140 &&
         data.lastSeenAt is timestamp &&
         data.createdAt is timestamp;
+    }
+
+    function isValidUserKey(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'pqPublicKey', 'ecdhPublicKey', 'keyFingerprint',
+          'keyVersion', 'algorithm', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'pqPublicKey', 'ecdhPublicKey', 'keyFingerprint',
+          'keyVersion', 'algorithm', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.pqPublicKey is string && data.pqPublicKey.size() >= 1000 && data.pqPublicKey.size() <= 2000 &&
+        data.ecdhPublicKey is string && data.ecdhPublicKey.size() >= 80 && data.ecdhPublicKey.size() <= 300 &&
+        data.keyFingerprint is string && data.keyFingerprint.size() == 19 &&
+        data.keyFingerprint.matches("^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$") &&
+        data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 10000 &&
+        data.algorithm is string && data.algorithm == 'ML-KEM-768+ECDH-P256-AES-256-GCM' &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
     function isValidBuddy(data, buddyId) {
@@ -185,12 +240,79 @@ service cloud.firestore {
       return exists(convPath) && canAccessConversationData(get(convPath).data);
     }
 
+    function isValidKeyBoxRecipient(conversationId, recipientUid) {
+      let convPath = /databases/$(database)/documents/conversations/$(conversationId);
+      return exists(convPath) &&
+        exists(/databases/$(database)/documents/userKeys/$(recipientUid)) &&
+        (get(convPath).data.isPublic == true || recipientUid in get(convPath).data.participantIds);
+    }
+
+    function callerHoldsKeyBox(conversationId) {
+      return exists(/databases/$(database)/documents/conversations/$(conversationId)/keyBoxes/$(request.auth.uid));
+    }
+
+    function isConversationOwner(conversationId) {
+      let convPath = /databases/$(database)/documents/conversations/$(conversationId);
+      return exists(convPath) && get(convPath).data.ownerId == request.auth.uid;
+    }
+
+    function matchesRecipientUserKeyVersion(recipientUid, keyVersion) {
+      let keyPath = /databases/$(database)/documents/userKeys/$(recipientUid);
+      return exists(keyPath) && get(keyPath).data.keyVersion == keyVersion;
+    }
+
+    function hasMatchingKeyRequest(conversationId, recipientUid, keyVersion) {
+      let reqPath = /databases/$(database)/documents/conversations/$(conversationId)/keyRequests/$(recipientUid);
+      return exists(reqPath) && get(reqPath).data.keyVersion == keyVersion;
+    }
+
+    function hasNewerKeyRequest(conversationId, recipientUid, existingVersion, newVersion) {
+      let reqPath = /databases/$(database)/documents/conversations/$(conversationId)/keyRequests/$(recipientUid);
+      return exists(reqPath) &&
+        get(reqPath).data.keyVersion >= existingVersion &&
+        newVersion == get(reqPath).data.keyVersion;
+    }
+
+    function hasFulfilledKeyBox(conversationId, uid, requiredVersion) {
+      let boxPath = /databases/$(database)/documents/conversations/$(conversationId)/keyBoxes/$(uid);
+      return exists(boxPath) &&
+        get(boxPath).data.senderUid == request.auth.uid &&
+        get(boxPath).data.keyVersion >= requiredVersion;
+    }
+
+    function isValidKeyBox(data, recipientUid) {
+      return data.keys().hasAll([
+          'recipientUid', 'senderUid', 'keyVersion', 'algorithm',
+          'kemCiphertext', 'ephemeralEcdhPub', 'iv', 'wrappedKey', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recipientUid', 'senderUid', 'keyVersion', 'algorithm',
+          'kemCiphertext', 'ephemeralEcdhPub', 'iv', 'wrappedKey', 'createdAt'
+        ]) &&
+        data.recipientUid is string && data.recipientUid == recipientUid && data.recipientUid.size() <= 128 &&
+        data.senderUid is string && data.senderUid == request.auth.uid && data.senderUid.size() <= 128 &&
+        data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 10000 &&
+        data.algorithm is string && data.algorithm == 'ML-KEM-768+ECDH-P256-AES-256-GCM' &&
+        data.kemCiphertext is string && data.kemCiphertext.size() >= 1000 && data.kemCiphertext.size() <= 2000 &&
+        data.ephemeralEcdhPub is string && data.ephemeralEcdhPub.size() >= 80 && data.ephemeralEcdhPub.size() <= 300 &&
+        data.iv is string && data.iv.size() >= 12 && data.iv.size() <= 32 &&
+        data.wrappedKey is string && data.wrappedKey.size() >= 32 && data.wrappedKey.size() <= 160 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidKeyRequest(data, uid) {
+      return data.keys().hasAll(['uid', 'keyVersion', 'requestedAt']) &&
+        data.keys().hasOnly(['uid', 'keyVersion', 'requestedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.keyVersion is int && data.keyVersion >= 1 && data.keyVersion <= 10000 &&
+        data.requestedAt is timestamp && data.requestedAt == request.time;
+    }
+
     function matchesCreatedMessageSummary(msgPath) {
       let msgData = getAfter(msgPath).data;
       return msgData.senderId == request.auth.uid &&
         msgData.senderName == request.resource.data.lastMessageSender &&
-        ((msgData.text.size() <= 200 && request.resource.data.lastMessageText == msgData.text) ||
-         (msgData.text.size() > 200 && request.resource.data.lastMessageText == msgData.text[0:200]));
+        request.resource.data.lastMessageText == msgData.text;
     }
 
     function isValidSummaryUpdate(conversationId) {
@@ -216,14 +338,37 @@ service cloud.firestore {
     }
 
     function isValidMessage(data) {
-      return data.keys().hasAll(['senderId', 'senderName', 'senderPhotoURL', 'text', 'kind', 'createdAt']) &&
-        data.keys().hasOnly(['senderId', 'senderName', 'senderPhotoURL', 'text', 'kind', 'createdAt']) &&
+      return data.keys().hasAll([
+          'senderId', 'senderName', 'senderPhotoURL', 'text', 'kind',
+          'encrypted', 'ciphertext', 'iv', 'encryptionAlg', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'senderId', 'senderName', 'senderPhotoURL', 'text', 'kind',
+          'encrypted', 'ciphertext', 'iv', 'encryptionAlg', 'createdAt'
+        ]) &&
         data.senderId is string && data.senderId == request.auth.uid && data.senderId.size() <= 128 &&
         data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
         isValidOptionalUrl(data.senderPhotoURL) &&
-        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
         data.kind is string && data.kind in ['text', 'buzz'] &&
-        ((data.kind == 'text') || (data.kind == 'buzz' && data.text == 'BUZZ!!!')) &&
+        data.encrypted is bool &&
+        data.text is string &&
+        data.ciphertext is string &&
+        data.iv is string &&
+        data.encryptionAlg is string &&
+        ((data.kind == 'text' &&
+          data.encrypted == true &&
+          data.text == '🔒 Encrypted message' &&
+          data.ciphertext.size() >= 16 &&
+          data.ciphertext.size() <= 8192 &&
+          data.iv.size() >= 12 &&
+          data.iv.size() <= 32 &&
+          data.encryptionAlg == 'ML-KEM-768+ECDH-P256-AES-256-GCM') ||
+         (data.kind == 'buzz' &&
+          data.encrypted == false &&
+          data.text == 'BUZZ!!!' &&
+          data.ciphertext == '' &&
+          data.iv == '' &&
+          data.encryptionAlg == '')) &&
         data.createdAt is timestamp &&
         data.createdAt == request.time;
     }
@@ -248,6 +393,16 @@ service cloud.firestore {
         areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
         request.resource.data.lastSeenAt == request.time;
       allow delete: if isOwner(uid);
+    }
+
+    match /userKeys/{uid} {
+      allow get, list: if isAuthenticated();
+      allow create: if isOwner(uid) && isValidUserKey(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+        isValidUserKey(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid']) &&
+        request.resource.data.keyVersion >= resource.data.keyVersion;
+      allow delete: if false;
     }
 
     match /buddies/{buddyId} {
@@ -304,6 +459,42 @@ service cloud.firestore {
       allow delete: if isAuthenticated() &&
         resource.data.type == 'room' &&
         resource.data.ownerId == request.auth.uid;
+
+      match /keyBoxes/{recipientUid} {
+        allow get: if isOwner(recipientUid) && canAccessConversation(conversationId);
+        allow list: if false;
+        allow create: if isAuthenticated() &&
+          canAccessConversation(conversationId) &&
+          isValidKeyBoxRecipient(conversationId, recipientUid) &&
+          isValidKeyBox(request.resource.data, recipientUid) &&
+          matchesRecipientUserKeyVersion(recipientUid, request.resource.data.keyVersion) &&
+          (isConversationOwner(conversationId) ||
+           (callerHoldsKeyBox(conversationId) &&
+            hasMatchingKeyRequest(conversationId, recipientUid, request.resource.data.keyVersion)));
+        allow update: if isAuthenticated() &&
+          canAccessConversation(conversationId) &&
+          isValidKeyBoxRecipient(conversationId, recipientUid) &&
+          isValidKeyBox(request.resource.data, recipientUid) &&
+          matchesRecipientUserKeyVersion(recipientUid, request.resource.data.keyVersion) &&
+          areImmutableFieldsUnchanged(['recipientUid']) &&
+          (recipientUid == request.auth.uid ||
+           (callerHoldsKeyBox(conversationId) &&
+            hasNewerKeyRequest(conversationId, recipientUid, resource.data.keyVersion, request.resource.data.keyVersion)));
+        allow delete: if isOwner(recipientUid);
+      }
+
+      match /keyRequests/{uid} {
+        allow get, list: if isAuthenticated() && canAccessConversation(conversationId);
+        allow create, update: if isOwner(uid) &&
+          canAccessConversation(conversationId) &&
+          isValidKeyRequest(request.resource.data, uid) &&
+          matchesRecipientUserKeyVersion(uid, request.resource.data.keyVersion);
+        allow delete: if isOwner(uid) ||
+          (isAuthenticated() &&
+           canAccessConversation(conversationId) &&
+           callerHoldsKeyBox(conversationId) &&
+           hasFulfilledKeyBox(conversationId, uid, resource.data.keyVersion));
+      }
 
       match /messages/{messageId} {
         allow get, list: if isAuthenticated() && canAccessConversation(conversationId);
