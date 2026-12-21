@@ -1,4 +1,4 @@
-// Customizable Retro Messenger Web Audio Synthesizer — zero external audio dependencies
+// Customizable Retro Messenger Web Audio Synthesizer + IndexedDB Custom MP3 Sound Library
 
 export type SoundAction =
   | 'incomingMessage'
@@ -19,11 +19,25 @@ export interface SoundActionMeta {
   presets: SoundPresetOption[];
 }
 
+export interface CustomMp3Sound {
+  id: string; // prefixed with "mp3:"
+  name: string;
+  sizeBytes: number;
+  createdAt: number;
+}
+
+interface StoredMp3Record extends CustomMp3Sound {
+  data: ArrayBuffer;
+  mimeType: string;
+}
+
+export const MAX_MP3_BYTES = 5 * 1024 * 1024; // 5 MiB per custom notification MP3
+
 export const SOUND_ACTIONS_CATALOG: SoundActionMeta[] = [
   {
     action: 'incomingMessage',
     label: 'Incoming Message',
-    description: 'Played when a buddy or room member sends a new message',
+    description: 'Played when a friend or room member sends a new message',
     presets: [
       { id: 'classic-marimba', label: 'Classic Y! Chime' },
       { id: 'retro-bloop', label: 'Retro Bloop' },
@@ -68,8 +82,8 @@ export const SOUND_ACTIONS_CATALOG: SoundActionMeta[] = [
   },
   {
     action: 'buddyAction',
-    label: 'Buddy & Room Actions',
-    description: 'Played when adding buddies, creating rooms, or changing status',
+    label: 'Friend & Room Actions',
+    description: 'Played for friend requests, accepted friendships, and status changes',
     presets: [
       { id: 'sparkle-pop', label: 'Sparkle Pop' },
       { id: 'soft-ding', label: 'Soft Ding' },
@@ -98,6 +112,8 @@ export const DEFAULT_SOUND_SETTINGS: SoundSettings = {
 };
 
 const SOUND_STORAGE_KEY = 'yapoo_sound_settings_v1';
+const IDB_NAME = 'yapoo_custom_sounds_v1';
+const IDB_STORE = 'mp3_sounds';
 
 export function loadSoundSettings(): SoundSettings {
   try {
@@ -128,7 +144,131 @@ export function saveSoundSettings(settings: SoundSettings): void {
   }
 }
 
+// IndexedDB helpers for user-uploaded custom MP3 files
+function openSoundsDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB is unavailable in this browser.'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('Failed to open sound storage.'));
+  });
+}
+
+export async function listCustomMp3Sounds(): Promise<CustomMp3Sound[]> {
+  try {
+    const db = await openSoundsDb();
+    return await new Promise<CustomMp3Sound[]>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.getAll();
+      req.onsuccess = () => {
+        const records = (req.result as StoredMp3Record[]) || [];
+        resolve(
+          records
+            .map(({ id, name, sizeBytes, createdAt }) => ({ id, name, sizeBytes, createdAt }))
+            .sort((a, b) => b.createdAt - a.createdAt)
+        );
+      };
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomMp3File(file: File): Promise<CustomMp3Sound> {
+  const lower = file.name.toLowerCase();
+  const isMp3Mime =
+    file.type === 'audio/mpeg' ||
+    file.type === 'audio/mp3' ||
+    file.type === 'audio/x-mpeg' ||
+    file.type === '';
+  if (!lower.endsWith('.mp3') && !isMp3Mime) {
+    throw new Error('Please upload a valid MP3 audio file (.mp3).');
+  }
+  if (file.size === 0) {
+    throw new Error('The selected MP3 file is empty.');
+  }
+  if (file.size > MAX_MP3_BYTES) {
+    throw new Error('MP3 file must be 5 MB or smaller.');
+  }
+
+  const buffer = await file.arrayBuffer();
+
+  // Verify the browser can decode the MP3 cleanly before storing
+  const ctx = getContext();
+  if (ctx) {
+    try {
+      await ctx.decodeAudioData(buffer.slice(0));
+    } catch {
+      throw new Error('Could not decode this file as valid MP3 audio.');
+    }
+  }
+
+  const cleanName = file.name.replace(/\.mp3$/i, '').trim().slice(0, 48) || 'Custom Sound';
+  const id = `mp3:${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const record: StoredMp3Record = {
+    id,
+    name: cleanName,
+    sizeBytes: file.size,
+    createdAt: Date.now(),
+    mimeType: 'audio/mpeg',
+    data: buffer,
+  };
+
+  const db = await openSoundsDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(record);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to save MP3 sound.'));
+  });
+
+  return {
+    id: record.id,
+    name: record.name,
+    sizeBytes: record.sizeBytes,
+    createdAt: record.createdAt,
+  };
+}
+
+export async function deleteCustomMp3Sound(id: string): Promise<void> {
+  const db = await openSoundsDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(id);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error || new Error('Failed to delete MP3 sound.'));
+  });
+  decodedMp3Cache.delete(id);
+}
+
+async function getStoredMp3Record(id: string): Promise<StoredMp3Record | null> {
+  try {
+    const db = await openSoundsDb();
+    return await new Promise<StoredMp3Record | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(id);
+      req.onsuccess = () => resolve((req.result as StoredMp3Record) || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
 let audioCtx: AudioContext | null = null;
+const decodedMp3Cache = new Map<string, AudioBuffer>();
+let activeMp3Source: AudioBufferSourceNode | null = null;
 
 function getContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -145,9 +285,51 @@ function getContext(): AudioContext | null {
   return audioCtx;
 }
 
+async function playCustomMp3(id: string, volume: number): Promise<void> {
+  const ctx = getContext();
+  if (!ctx || volume <= 0) return;
+
+  let audioBuffer = decodedMp3Cache.get(id) || null;
+  if (!audioBuffer) {
+    const record = await getStoredMp3Record(id);
+    if (!record) return;
+    try {
+      audioBuffer = await ctx.decodeAudioData(record.data.slice(0));
+      decodedMp3Cache.set(id, audioBuffer);
+    } catch {
+      return;
+    }
+  }
+
+  try {
+    activeMp3Source?.stop();
+  } catch {
+    // ignore
+  }
+
+  const source = ctx.createBufferSource();
+  const gain = ctx.createGain();
+  source.buffer = audioBuffer;
+  gain.gain.setValueAtTime(Math.max(0.01, Math.min(1, volume)), ctx.currentTime);
+  source.connect(gain);
+  gain.connect(ctx.destination);
+  activeMp3Source = source;
+  source.onended = () => {
+    if (activeMp3Source === source) activeMp3Source = null;
+  };
+  source.start(0);
+}
+
 function playToneSequence(
   ctx: AudioContext,
-  notes: Array<{ freq: number; endFreq?: number; start: number; dur: number; type?: OscillatorType; gain?: number }>,
+  notes: Array<{
+    freq: number;
+    endFreq?: number;
+    start: number;
+    dur: number;
+    type?: OscillatorType;
+    gain?: number;
+  }>,
   volume: number
 ): void {
   const now = ctx.currentTime;
@@ -162,7 +344,10 @@ function playToneSequence(
     }
     const peak = (n.gain ?? 0.14) * master;
     gain.gain.setValueAtTime(0.0001, now + n.start);
-    gain.gain.exponentialRampToValueAtTime(Math.max(0.0005, peak), now + n.start + Math.min(0.02, n.dur * 0.25));
+    gain.gain.exponentialRampToValueAtTime(
+      Math.max(0.0005, peak),
+      now + n.start + Math.min(0.02, n.dur * 0.25)
+    );
     gain.gain.exponentialRampToValueAtTime(0.0001, now + n.start + n.dur);
     osc.connect(gain);
     gain.connect(ctx.destination);
@@ -213,7 +398,6 @@ function playBuzzVariant(ctx: AudioContext, preset: string, volume: number): voi
     return;
   }
 
-  // Default: classic-buzzer (iconic vibrating Y! buzzer burst)
   [0, 0.22].forEach((offset) => {
     const osc = ctx.createOscillator();
     const lfo = ctx.createOscillator();
@@ -245,12 +429,14 @@ function playBuzzVariant(ctx: AudioContext, preset: string, volume: number): voi
   });
 }
 
-export function playPresetSound(
-  action: SoundAction,
-  preset: string,
-  volume: number
-): void {
+export function playPresetSound(action: SoundAction, preset: string, volume: number): void {
   if (!preset || preset === 'none' || volume <= 0) return;
+
+  if (preset.startsWith('mp3:')) {
+    playCustomMp3(preset, volume).catch(() => {});
+    return;
+  }
+
   const ctx = getContext();
   if (!ctx) return;
 
@@ -260,7 +446,6 @@ export function playPresetSound(
   }
 
   switch (preset) {
-    // Incoming Message
     case 'classic-marimba':
       playToneSequence(
         ctx,
@@ -298,8 +483,6 @@ export function playPresetSound(
         volume
       );
       break;
-
-    // Outgoing Message
     case 'bubble-pop':
       playToneSequence(
         ctx,
@@ -324,8 +507,6 @@ export function playPresetSound(
         volume
       );
       break;
-
-    // Sign-In Chime
     case 'door-chime':
       playToneSequence(
         ctx,
@@ -361,8 +542,6 @@ export function playPresetSound(
         volume
       );
       break;
-
-    // Buddy & Room Actions
     case 'sparkle-pop':
       playToneSequence(
         ctx,

@@ -18,8 +18,6 @@ import {
 } from 'firebase/firestore';
 import {
   BellRing,
-  ExternalLink,
-  LogIn,
   LogOut,
   Monitor,
   Settings,
@@ -28,13 +26,11 @@ import {
   Sparkles,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
 import {
   OperationType,
   auth,
   db,
-  getStandaloneUrl,
   handleFirestoreError,
   isEmbeddedPreview,
   signInWithGoogle,
@@ -54,20 +50,30 @@ import {
   type StoredDeviceIdentity,
 } from './crypto/pqe2ee';
 import {
+  DEFAULT_SOUND_SETTINGS,
+  deleteCustomMp3Sound,
+  listCustomMp3Sounds,
   loadSoundSettings,
   playActionSound,
+  saveCustomMp3File,
   saveSoundSettings,
+  type CustomMp3Sound,
+  type SoundAction,
   type SoundSettings,
 } from './sounds';
 import {
   makeDmId,
+  type BlockEntry,
   type BuddyEntry,
   type ChatMessage,
   type Conversation,
   type ConversationKeyBox,
   type ConversationKeyRequest,
   type DecryptedChatMessage,
+  type FriendRequest,
+  type HandleLookup,
   type MobileTab,
+  type MuteEntry,
   type PresenceStatus,
   type TypingUser,
   type UserKeyBundle,
@@ -75,10 +81,12 @@ import {
   type ViewportPreference,
 } from './types';
 import { Avatar } from './components/Avatar';
+import { AcceptFriendModal } from './components/AcceptFriendModal';
 import { BuddySidebar } from './components/BuddySidebar';
 import { ChatStage } from './components/ChatStage';
+import { LoginGate } from './components/LoginGate';
 import { MobileNav } from './components/MobileNav';
-import { AddBuddyModal, CreateRoomModal, EditProfileModal } from './components/Modals';
+import { CreateRoomModal, EditProfileModal, SendFriendRequestModal } from './components/Modals';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 
 const ENCRYPTED_PLACEHOLDER = '🔒 Encrypted message';
@@ -124,13 +132,15 @@ function deriveHandle(user: User): string {
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, '_')
     .replace(/^[_.-]+|[_.-]+$/g, '')
-    .slice(0, 24);
-  return base.length >= 2 ? base : `yapoo_${user.uid.slice(0, 6).toLowerCase()}`;
+    .slice(0, 20);
+  const suffix = user.uid.slice(0, 4).toLowerCase();
+  return base.length >= 2 ? `${base}_${suffix}`.slice(0, 32) : `yapoo_${user.uid.slice(0, 6).toLowerCase()}`;
 }
 
 export function App() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [authNotice, setAuthNotice] = useState<{
     message: string;
     showStandaloneLink?: boolean;
@@ -141,13 +151,17 @@ export function App() {
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
   const [viewportPref, setViewportPref] = useState<ViewportPreference>('auto');
-  const [mobileTab, setMobileTab] = useState<MobileTab>('rooms');
+  const [mobileTab, setMobileTab] = useState<MobileTab>('buddies');
   const [mobileShowingChat, setMobileShowingChat] = useState(false);
 
-  // Messenger domain state
-  const [profiles, setProfiles] = useState<UserProfile[]>([]);
-  const [userKeysMap, setUserKeysMap] = useState<Map<string, UserKeyBundle>>(new Map());
+  // Private per-user & friend-scoped state (ZERO global user directory!)
+  const [myProfile, setMyProfile] = useState<UserProfile | null>(null);
+  const [buddyProfilesMap, setBuddyProfilesMap] = useState<Map<string, UserProfile>>(new Map());
   const [buddies, setBuddies] = useState<BuddyEntry[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
+  const [mutes, setMutes] = useState<MuteEntry[]>([]);
+  const [blocks, setBlocks] = useState<BlockEntry[]>([]);
   const [rooms, setRooms] = useState<Conversation[]>([]);
   const [dms, setDms] = useState<Conversation[]>([]);
   const [openTabIds, setOpenTabIds] = useState<string[]>([]);
@@ -159,12 +173,18 @@ export function App() {
 
   // Post-Quantum E2EE state
   const [deviceIdentity, setDeviceIdentity] = useState<StoredDeviceIdentity | null>(null);
+  const [partnerKeyBundle, setPartnerKeyBundle] = useState<UserKeyBundle | null>(null);
   const cekCacheRef = useRef<Map<string, Uint8Array>>(new Map());
   const [activeCekVersion, setActiveCekVersion] = useState(0);
   const [isSyncingKey, setIsSyncingKey] = useState(false);
 
-  // Sound, Motion, Buzz & UI controls
+  // Friend request verification modal state
+  const [reviewingRequest, setReviewingRequest] = useState<FriendRequest | null>(null);
+  const [reviewingSenderLiveFp, setReviewingSenderLiveFp] = useState<string | null>(null);
+
+  // Sound, Custom MP3s, Motion, Buzz & UI controls
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(() => loadSoundSettings());
+  const [customMp3s, setCustomMp3s] = useState<CustomMp3Sound[]>([]);
   const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(() =>
     loadInitialAnimationsPref()
   );
@@ -174,7 +194,7 @@ export function App() {
   const [toast, setToast] = useState<{ text: string; variant?: 'default' | 'buzz' } | null>(null);
 
   const [showCreateRoom, setShowCreateRoom] = useState(false);
-  const [showAddBuddy, setShowAddBuddy] = useState(false);
+  const [showSendFriendRequest, setShowSendFriendRequest] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
 
@@ -185,8 +205,16 @@ export function App() {
   const lastTypingWriteRef = useRef<number>(0);
   const seededRoomsRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+
   const soundSettingsRef = useRef(soundSettings);
   soundSettingsRef.current = soundSettings;
+
+  const mutedUids = useMemo(() => new Set(mutes.map((m) => m.targetUid)), [mutes]);
+  const blockedUids = useMemo(() => new Set(blocks.map((b) => b.targetUid)), [blocks]);
+  const mutedUidsRef = useRef(mutedUids);
+  mutedUidsRef.current = mutedUids;
+  const blockedUidsRef = useRef(blockedUids);
+  blockedUidsRef.current = blockedUids;
 
   const isMobileLayout =
     viewportPref === 'mobile' || (viewportPref === 'auto' && isNarrowViewport);
@@ -198,7 +226,7 @@ export function App() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToast(null);
-    }, 2800);
+    }, 3000);
   }, []);
 
   const updateSoundSettings = useCallback((next: SoundSettings) => {
@@ -219,6 +247,40 @@ export function App() {
     [showToast]
   );
 
+  // Load user's saved custom MP3s from IndexedDB once authenticated
+  useEffect(() => {
+    if (!user) return;
+    listCustomMp3Sounds().then(setCustomMp3s).catch(() => {});
+  }, [user]);
+
+  const handleUploadMp3 = useCallback(async (file: File): Promise<CustomMp3Sound> => {
+    const saved = await saveCustomMp3File(file);
+    setCustomMp3s((prev) => [saved, ...prev]);
+    return saved;
+  }, []);
+
+  const handleDeleteMp3 = useCallback(
+    async (id: string) => {
+      await deleteCustomMp3Sound(id);
+      setCustomMp3s((prev) => prev.filter((item) => item.id !== id));
+      // Reset any action referencing the deleted MP3 back to built-in default
+      const current = soundSettingsRef.current;
+      let changed = false;
+      const nextPresets = { ...current.presets };
+      (Object.keys(nextPresets) as SoundAction[]).forEach((act) => {
+        if (nextPresets[act] === id) {
+          nextPresets[act] = DEFAULT_SOUND_SETTINGS.presets[act];
+          changed = true;
+        }
+      });
+      if (changed) {
+        updateSoundSettings({ ...current, presets: nextPresets });
+      }
+      showToast('Deleted custom MP3 sound');
+    },
+    [updateSoundSettings, showToast]
+  );
+
   // Full-screen buzz shake + sound + toast
   const triggerFullScreenBuzz = useCallback(
     (senderLabel?: string, forceSound = false) => {
@@ -228,10 +290,7 @@ export function App() {
         setScreenBuzzing(true);
         window.setTimeout(() => setScreenBuzzing(false), 680);
       });
-      showToast(
-        senderLabel ? `BUZZ!!! from ${senderLabel}` : 'BUZZ!!! Test Alert',
-        'buzz'
-      );
+      showToast(senderLabel ? `BUZZ!!! from ${senderLabel}` : 'BUZZ!!! Test Alert', 'buzz');
     },
     [showToast]
   );
@@ -263,15 +322,14 @@ export function App() {
     return () => window.clearInterval(id);
   }, [buzzCooldown]);
 
+  // Combined profilesMap containing ONLY self + accepted buddies (zero public directory!)
   const profilesMap = useMemo(() => {
-    const map = new Map<string, UserProfile>();
-    for (const p of profiles) {
-      map.set(p.uid, p);
+    const map = new Map<string, UserProfile>(buddyProfilesMap);
+    if (myProfile) {
+      map.set(myProfile.uid, myProfile);
     }
     return map;
-  }, [profiles]);
-
-  const myProfile = user ? profilesMap.get(user.uid) || null : null;
+  }, [buddyProfilesMap, myProfile]);
 
   const allConversationsMap = useMemo(() => {
     const map = new Map<string, Conversation>();
@@ -330,6 +388,18 @@ export function App() {
     []
   );
 
+  // Check if an exact @handle is unclaimed or already owned by uid
+  const isHandleAvailableForUser = useCallback(async (uid: string, handle: string): Promise<boolean> => {
+    try {
+      const existing = await getDoc(doc(db, 'handleDirectory', handle));
+      if (!existing.exists()) return true;
+      const data = existing.data() as Partial<HandleLookup>;
+      return data.uid === uid;
+    } catch {
+      return false;
+    }
+  }, []);
+
   // Write wrapped CEK keyBox for a recipient
   const writeKeyBoxForRecipient = useCallback(
     async (
@@ -362,7 +432,7 @@ export function App() {
     []
   );
 
-  // Ensure user's Firestore profile & PQ device identity exist
+  // Ensure user's Firestore profile, exact @handle lookup, & PQ device identity exist
   const ensureUserProfileAndKeys = useCallback(
     async (signedInUser: User) => {
       const localIdentity = await loadOrCreateDeviceIdentity(signedInUser.uid);
@@ -377,16 +447,28 @@ export function App() {
           .join('');
         const safePhoto = (signedInUser.photoURL || '').slice(0, 500);
         if (!snap.exists()) {
-          await setDoc(ref, {
+          let chosenHandle = deriveHandle(signedInUser);
+          const available = await isHandleAvailableForUser(signedInUser.uid, chosenHandle);
+          if (!available) {
+            chosenHandle = `yapoo_${signedInUser.uid.slice(0, 8).toLowerCase()}`;
+          }
+          const batch = writeBatch(db);
+          batch.set(ref, {
             uid: signedInUser.uid,
             displayName: safeName,
-            handle: deriveHandle(signedInUser),
+            handle: chosenHandle,
             photoURL: safePhoto,
             status: 'available',
             statusMessage: 'Protected with Post-Quantum E2EE!',
             lastSeenAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
+          batch.set(doc(db, 'handleDirectory', chosenHandle), {
+            handle: chosenHandle,
+            uid: signedInUser.uid,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
         } else {
           const existing = snap.data() as Partial<UserProfile>;
           await updateDoc(ref, {
@@ -394,16 +476,23 @@ export function App() {
             photoURL: safePhoto || existing.photoURL || '',
             lastSeenAt: serverTimestamp(),
           });
+          if (existing.handle) {
+            setDoc(doc(db, 'handleDirectory', existing.handle), {
+              handle: existing.handle,
+              uid: signedInUser.uid,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
         }
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `profiles/${signedInUser.uid}`);
       }
       return identity;
     },
-    [publishUserKeyBundle]
+    [publishUserKeyBundle, isHandleAvailableForUser]
   );
 
-  // Seed default starter public rooms once when an authenticated user sees an empty rooms list
+  // Seed default starter rooms once when an authenticated user sees an empty rooms list
   const seedDefaultRooms = useCallback(
     async (uid: string, identity: StoredDeviceIdentity | null) => {
       if (seededRoomsRef.current) return;
@@ -439,31 +528,40 @@ export function App() {
             }
           }
         } catch {
-          // Ignore race condition if another user created the starter room simultaneously
+          // Ignore race condition if created simultaneously
         }
       }
     },
     [writeKeyBoxForRecipient]
   );
 
-  // Main Auth + Scoped Firestore Subscriptions
+  // Main Auth + Scoped Private Firestore Subscriptions (ZERO global user/key listing!)
   useEffect(() => {
-    let unsubProfiles: Unsubscribe | null = null;
-    let unsubUserKeys: Unsubscribe | null = null;
+    let unsubMyProfile: Unsubscribe | null = null;
     let unsubBuddies: Unsubscribe | null = null;
+    let unsubIncomingReqs: Unsubscribe | null = null;
+    let unsubOutgoingReqs: Unsubscribe | null = null;
+    let unsubMutes: Unsubscribe | null = null;
+    let unsubBlocks: Unsubscribe | null = null;
     let unsubRooms: Unsubscribe | null = null;
     let unsubDms: Unsubscribe | null = null;
     let heartbeatId: number | null = null;
 
     const cleanupDataListeners = () => {
-      unsubProfiles?.();
-      unsubUserKeys?.();
+      unsubMyProfile?.();
       unsubBuddies?.();
+      unsubIncomingReqs?.();
+      unsubOutgoingReqs?.();
+      unsubMutes?.();
+      unsubBlocks?.();
       unsubRooms?.();
       unsubDms?.();
-      unsubProfiles = null;
-      unsubUserKeys = null;
+      unsubMyProfile = null;
       unsubBuddies = null;
+      unsubIncomingReqs = null;
+      unsubOutgoingReqs = null;
+      unsubMutes = null;
+      unsubBlocks = null;
       unsubRooms = null;
       unsubDms = null;
       if (heartbeatId !== null) {
@@ -478,9 +576,13 @@ export function App() {
       setAuthReady(true);
 
       if (!currentUser) {
-        setProfiles([]);
-        setUserKeysMap(new Map());
+        setMyProfile(null);
+        setBuddyProfilesMap(new Map());
         setBuddies([]);
+        setIncomingRequests([]);
+        setOutgoingRequests([]);
+        setMutes([]);
+        setBlocks([]);
         setRooms([]);
         setDms([]);
         setOpenTabIds([]);
@@ -490,6 +592,9 @@ export function App() {
         setTypingUsers([]);
         setUnreadCounts({});
         setDeviceIdentity(null);
+        setPartnerKeyBundle(null);
+        setReviewingRequest(null);
+        setSettingsModalTab(null);
         cekCacheRef.current.clear();
         seededRoomsRef.current = false;
         convInitLoadedRef.current = false;
@@ -512,31 +617,18 @@ export function App() {
         }).catch(() => {});
       }, 60_000);
 
-      // 1. Authenticated member directory & presence
-      unsubProfiles = onSnapshot(
-        collection(db, 'profiles'),
+      // 1. Own profile only (single doc — no directory listing)
+      unsubMyProfile = onSnapshot(
+        doc(db, 'profiles', currentUser.uid),
         (snap) => {
-          const list = snap.docs.map((d) => d.data() as UserProfile);
-          setProfiles(list);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'profiles')
-      );
-
-      // 2. Public PQ + ECDH Key Directory (public keys only)
-      unsubUserKeys = onSnapshot(
-        collection(db, 'userKeys'),
-        (snap) => {
-          const map = new Map<string, UserKeyBundle>();
-          for (const d of snap.docs) {
-            const bundle = d.data() as UserKeyBundle;
-            map.set(bundle.uid, bundle);
+          if (snap.exists()) {
+            setMyProfile(snap.data() as UserProfile);
           }
-          setUserKeysMap(map);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'userKeys')
+        (err) => handleFirestoreError(err, OperationType.GET, `profiles/${currentUser.uid}`)
       );
 
-      // 3. Caller's personal buddy list
+      // 2. Caller's accepted buddies only
       unsubBuddies = onSnapshot(
         query(collection(db, 'buddies'), where('ownerId', '==', currentUser.uid)),
         (snap) => {
@@ -549,7 +641,61 @@ export function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'buddies')
       );
 
-      // 4. Public chat rooms
+      // 3. Incoming friend requests
+      unsubIncomingReqs = onSnapshot(
+        query(collection(db, 'friendRequests'), where('toUid', '==', currentUser.uid)),
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<FriendRequest, 'id'>),
+          }));
+          setIncomingRequests(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+      );
+
+      // 4. Outgoing friend requests
+      unsubOutgoingReqs = onSnapshot(
+        query(collection(db, 'friendRequests'), where('fromUid', '==', currentUser.uid)),
+        (snap) => {
+          const list = snap.docs.map((d) => ({
+            id: d.id,
+            ...(d.data() as Omit<FriendRequest, 'id'>),
+          }));
+          setOutgoingRequests(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+      );
+
+      // 5. Caller's muted users
+      unsubMutes = onSnapshot(
+        query(collection(db, 'mutes'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          setMutes(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<MuteEntry, 'id'>),
+            }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'mutes')
+      );
+
+      // 6. Caller's blocked users
+      unsubBlocks = onSnapshot(
+        query(collection(db, 'blocks'), where('ownerId', '==', currentUser.uid)),
+        (snap) => {
+          setBlocks(
+            snap.docs.map((d) => ({
+              id: d.id,
+              ...(d.data() as Omit<BlockEntry, 'id'>),
+            }))
+          );
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'blocks')
+      );
+
+      // 7. Public chat rooms
       unsubRooms = onSnapshot(
         query(collection(db, 'conversations'), where('isPublic', '==', true)),
         (snap) => {
@@ -567,7 +713,7 @@ export function App() {
         (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
       );
 
-      // 5. Caller's private direct messages (single-field index, filtered client-side)
+      // 8. Caller's private direct messages
       unsubDms = onSnapshot(
         query(
           collection(db, 'conversations'),
@@ -582,7 +728,6 @@ export function App() {
             .filter((c) => c.type === 'dm' && !c.isPublic);
           setDms(list);
 
-          // Shake screen even when a buddy buzzes you in a background DM!
           if (!convInitLoadedRef.current) {
             convInitLoadedRef.current = true;
             for (const c of list) {
@@ -593,12 +738,15 @@ export function App() {
               const prevId = convBuzzSeenRef.current.get(c.id);
               if (c.lastMessageId && c.lastMessageId !== prevId) {
                 convBuzzSeenRef.current.set(c.id, c.lastMessageId);
+                const senderId = c.lastMessageSenderId;
                 if (
                   c.lastMessageText === 'BUZZ!!!' &&
-                  c.lastMessageSenderId !== currentUser.uid &&
+                  senderId !== currentUser.uid &&
+                  !mutedUidsRef.current.has(senderId) &&
+                  !blockedUidsRef.current.has(senderId) &&
                   c.id !== activeConversationId
                 ) {
-                  triggerFullScreenBuzz(c.lastMessageSender || 'a buddy');
+                  triggerFullScreenBuzz(c.lastMessageSender || 'a friend');
                 }
               }
             }
@@ -613,6 +761,69 @@ export function App() {
       unsubAuth();
     };
   }, [ensureUserProfileAndKeys, seedDefaultRooms, triggerFullScreenBuzz, activeConversationId]);
+
+  // Subscribe ONLY to individual accepted friends' profiles (no directory!)
+  useEffect(() => {
+    if (!user || buddies.length === 0) {
+      setBuddyProfilesMap(new Map());
+      return;
+    }
+    const unsubs: Unsubscribe[] = [];
+    const activeContactUids = buddies
+      .map((b) => b.contactUid)
+      .filter((uid) => !blockedUids.has(uid));
+
+    for (const contactUid of activeContactUids) {
+      const unsub = onSnapshot(
+        doc(db, 'profiles', contactUid),
+        (snap) => {
+          setBuddyProfilesMap((prev) => {
+            const next = new Map(prev);
+            if (snap.exists()) {
+              next.set(contactUid, snap.data() as UserProfile);
+            } else {
+              next.delete(contactUid);
+            }
+            return next;
+          });
+        },
+        () => {
+          // Ignore if contact blocked caller or removed friendship
+        }
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [user, buddies, blockedUids]);
+
+  // Fetch partner's live public key bundle when viewing a DM (for Security modal verification)
+  useEffect(() => {
+    if (!user || !activeConversation || activeConversation.type !== 'dm') {
+      setPartnerKeyBundle(null);
+      return;
+    }
+    const otherUid = activeConversation.participantIds.find((id) => id !== user.uid);
+    if (!otherUid) {
+      setPartnerKeyBundle(null);
+      return;
+    }
+    let cancelled = false;
+    getDoc(doc(db, 'userKeys', otherUid))
+      .then((snap) => {
+        if (!cancelled) {
+          setPartnerKeyBundle(snap.exists() ? (snap.data() as UserKeyBundle) : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setPartnerKeyBundle(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, activeConversation]);
 
   // Active Conversation Key Exchange (PQ ML-KEM-768 + ECDH P-256)
   useEffect(() => {
@@ -649,11 +860,9 @@ export function App() {
               cekCacheRef.current.set(convId, cek);
               setIsSyncingKey(false);
               setActiveCekVersion((v) => v + 1);
-              // Clean up any pending keyRequest once unlocked
               deleteDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid)).catch(() => {});
             }
           } catch {
-            // KeyBox was wrapped for an older keyVersion on another device -> request re-wrap
             if (!cancelled) {
               setIsSyncingKey(true);
               setDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid), {
@@ -664,10 +873,8 @@ export function App() {
             }
           }
         } else {
-          // No keyBox yet for this user in this conversation
           const conv = allConversationsMap.get(convId);
           if (conv && conv.ownerId === user.uid && !conv.lastMessageId) {
-            // Conversation owner initializing a brand-new conversation's key
             try {
               const cek = generateConversationKeyBytes();
               cekCacheRef.current.set(convId, cek);
@@ -676,12 +883,19 @@ export function App() {
                 ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
                 keyVersion: deviceIdentity.keyVersion,
               });
-              // If DM, wrap for partner too if their PQ key is published
               if (conv.type === 'dm') {
                 const otherUid = conv.participantIds.find((id) => id !== user.uid);
-                const otherBundle = otherUid ? userKeysMap.get(otherUid) : null;
-                if (otherUid && otherBundle) {
-                  await writeKeyBoxForRecipient(convId, cek, user.uid, otherUid, otherBundle);
+                if (otherUid) {
+                  const keySnap = await getDoc(doc(db, 'userKeys', otherUid));
+                  if (keySnap.exists()) {
+                    await writeKeyBoxForRecipient(
+                      convId,
+                      cek,
+                      user.uid,
+                      otherUid,
+                      keySnap.data() as UserKeyBundle
+                    );
+                  }
                 }
               }
               if (!cancelled) {
@@ -692,7 +906,6 @@ export function App() {
               if (!cancelled) setIsSyncingKey(false);
             }
           } else {
-            // Request the room/DM key from an existing key-holder
             setIsSyncingKey(true);
             setDoc(doc(db, 'conversations', convId, 'keyRequests', user.uid), {
               uid: user.uid,
@@ -702,10 +915,11 @@ export function App() {
           }
         }
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `conversations/${convId}/keyBoxes/${user.uid}`)
+      (err) =>
+        handleFirestoreError(err, OperationType.GET, `conversations/${convId}/keyBoxes/${user.uid}`)
     );
 
-    // Fulfill incoming keyRequests from other members when we hold the CEK
+    // Fulfill incoming keyRequests by targeted single-doc lookup of requester's /userKeys/{uid}
     const unsubKeyRequests = onSnapshot(
       collection(db, 'conversations', convId, 'keyRequests'),
       async (snap) => {
@@ -714,19 +928,22 @@ export function App() {
         if (!myCek) return;
         for (const d of snap.docs) {
           const req = d.data() as ConversationKeyRequest;
-          if (req.uid === user.uid) continue;
-          const targetBundle = userKeysMap.get(req.uid);
-          if (!targetBundle) continue;
+          if (req.uid === user.uid || blockedUidsRef.current.has(req.uid)) continue;
           try {
+            const keySnap = await getDoc(doc(db, 'userKeys', req.uid));
+            if (!keySnap.exists()) continue;
+            const targetBundle = keySnap.data() as UserKeyBundle;
             await writeKeyBoxForRecipient(convId, myCek, user.uid, req.uid, targetBundle);
-            await deleteDoc(doc(db, 'conversations', convId, 'keyRequests', req.uid)).catch(() => {});
+            await deleteDoc(doc(db, 'conversations', convId, 'keyRequests', req.uid)).catch(
+              () => {}
+            );
           } catch {
-            // Another online member may have fulfilled it concurrently
+            // Another online member may have fulfilled concurrently
           }
         }
       },
       () => {
-        // Ignore transient permission errors during room deletion
+        // Ignore transient permission errors
       }
     );
 
@@ -735,7 +952,7 @@ export function App() {
       unsubKeyBox();
       unsubKeyRequests();
     };
-  }, [user, activeConversationId, deviceIdentity, allConversationsMap, userKeysMap, writeKeyBoxForRecipient]);
+  }, [user, activeConversationId, deviceIdentity, allConversationsMap, writeKeyBoxForRecipient]);
 
   // Active conversation messages + typing subscriptions
   useEffect(() => {
@@ -764,9 +981,14 @@ export function App() {
           lastMessageSeenRef.current = latest?.id || null;
         } else if (latest && latest.id !== lastMessageSeenRef.current) {
           lastMessageSeenRef.current = latest.id;
+          const isMutedOrBlocked =
+            mutedUidsRef.current.has(latest.senderId) ||
+            blockedUidsRef.current.has(latest.senderId);
           if (latest.kind === 'buzz') {
-            triggerFullScreenBuzz(latest.senderName);
-          } else if (latest.senderId !== user.uid) {
+            if (!isMutedOrBlocked) {
+              triggerFullScreenBuzz(latest.senderName);
+            }
+          } else if (latest.senderId !== user.uid && !isMutedOrBlocked) {
             playActionSound('incomingMessage', soundSettingsRef.current);
           }
         }
@@ -782,7 +1004,7 @@ export function App() {
         const active = snap.docs
           .map((d) => d.data() as TypingUser)
           .filter((t) => {
-            if (t.uid === user.uid) return false;
+            if (t.uid === user.uid || blockedUidsRef.current.has(t.uid)) return false;
             if (!t.updatedAt) return true;
             return now - t.updatedAt.toMillis() < 8000;
           });
@@ -848,26 +1070,24 @@ export function App() {
     };
   }, [rawMessages, activeConversationId, activeCekVersion]);
 
-  const requireAuth = useCallback(async (): Promise<User | null> => {
-    if (auth.currentUser) return auth.currentUser;
-    const result = await signInWithGoogle();
-    if (result.user) {
-      playActionSound('signIn', soundSettingsRef.current);
-      setAuthNotice(null);
-      return result.user;
-    }
-    if (result.errorMessage) {
-      setAuthNotice({
-        message: result.errorMessage,
-        showStandaloneLink: result.needsStandaloneBrowser || isEmbeddedPreview(),
-      });
-    }
-    return null;
-  }, []);
-
   const handleSignInClick = useCallback(async () => {
-    await requireAuth();
-  }, [requireAuth]);
+    if (signingIn) return;
+    setSigningIn(true);
+    try {
+      const result = await signInWithGoogle();
+      if (result.user) {
+        playActionSound('signIn', soundSettingsRef.current);
+        setAuthNotice(null);
+      } else if (result.errorMessage) {
+        setAuthNotice({
+          message: result.errorMessage,
+          showStandaloneLink: result.needsStandaloneBrowser || isEmbeddedPreview(),
+        });
+      }
+    } finally {
+      setSigningIn(false);
+    }
+  }, [signingIn]);
 
   const handleSignOut = useCallback(async () => {
     if (auth.currentUser) {
@@ -903,18 +1123,280 @@ export function App() {
     [activeConversationId]
   );
 
+  // Send Friend Request by exact @handle (no directory!)
+  const handleSendFriendRequestByHandle = useCallback(
+    async (
+      exactHandle: string,
+      group: string,
+      note: string
+    ): Promise<{ ok: boolean; message: string }> => {
+      if (!user || !myProfile || !deviceIdentity) {
+        return { ok: false, message: 'Sign in first.' };
+      }
+      const cleanHandle = exactHandle.trim().replace(/^@+/, '').toLowerCase();
+      if (!/^[a-z0-9._-]{2,32}$/.test(cleanHandle)) {
+        return { ok: false, message: 'Enter a valid YaPoo ID (@handle).' };
+      }
+      if (cleanHandle === myProfile.handle) {
+        return { ok: false, message: 'That is your own YaPoo ID!' };
+      }
+
+      const lookupSnap = await getDoc(doc(db, 'handleDirectory', cleanHandle));
+      if (!lookupSnap.exists()) {
+        return {
+          ok: false,
+          message: `No user found with exact ID @${cleanHandle}. Double-check spelling with your friend.`,
+        };
+      }
+      const targetUid = (lookupSnap.data() as HandleLookup).uid;
+      if (targetUid === user.uid) {
+        return { ok: false, message: 'You cannot send a friend request to yourself.' };
+      }
+      if (blockedUids.has(targetUid)) {
+        return { ok: false, message: 'You blocked this user. Unblock them in Privacy settings first.' };
+      }
+      if (buddies.some((b) => b.contactUid === targetUid)) {
+        return { ok: false, message: `@${cleanHandle} is already on your friends list!` };
+      }
+
+      const reqId = `${user.uid}_${targetUid}`;
+      try {
+        await setDoc(doc(db, 'friendRequests', reqId), {
+          fromUid: user.uid,
+          fromDisplayName: myProfile.displayName,
+          fromHandle: myProfile.handle,
+          fromPhotoURL: myProfile.photoURL,
+          fromFingerprint: deviceIdentity.keyFingerprint,
+          toUid: targetUid,
+          group: Array.from(group).slice(0, 40).join('') || 'Friends',
+          note: Array.from(note).slice(0, 140).join(''),
+          createdAt: serverTimestamp(),
+        });
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(`Friend request sent to @${cleanHandle}`);
+        return {
+          ok: true,
+          message: `Friend request sent to @${cleanHandle}! They will verify your E2EE code when accepting.`,
+        };
+      } catch {
+        return {
+          ok: false,
+          message: 'Unable to send friend request (the user may have blocked requests or already has a pending request).',
+        };
+      }
+    },
+    [user, myProfile, deviceIdentity, blockedUids, buddies, showToast]
+  );
+
+  // Send Friend Request directly to a sender seen in a chat room
+  const handleSendFriendRequestByUid = useCallback(
+    async (targetUid: string, targetName: string) => {
+      if (!user || !myProfile || !deviceIdentity || targetUid === user.uid) return;
+      if (blockedUids.has(targetUid)) {
+        showToast('Unblock this user in Privacy settings first');
+        return;
+      }
+      if (buddies.some((b) => b.contactUid === targetUid)) {
+        showToast(`${targetName} is already your friend`);
+        return;
+      }
+      const reqId = `${user.uid}_${targetUid}`;
+      try {
+        await setDoc(doc(db, 'friendRequests', reqId), {
+          fromUid: user.uid,
+          fromDisplayName: myProfile.displayName,
+          fromHandle: myProfile.handle,
+          fromPhotoURL: myProfile.photoURL,
+          fromFingerprint: deviceIdentity.keyFingerprint,
+          toUid: targetUid,
+          group: 'Friends',
+          note: 'Met in chat room — let us verify E2EE codes!',
+          createdAt: serverTimestamp(),
+        });
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(`Friend request sent to ${targetName}`);
+      } catch {
+        showToast('Unable to send friend request');
+      }
+    },
+    [user, myProfile, deviceIdentity, blockedUids, buddies, showToast]
+  );
+
+  // Open AcceptFriendModal and fetch sender's live /userKeys/{fromUid} for E2EE code verification
+  const handleOpenReviewFriendRequest = useCallback(async (req: FriendRequest) => {
+    setReviewingRequest(req);
+    setReviewingSenderLiveFp(null);
+    try {
+      const snap = await getDoc(doc(db, 'userKeys', req.fromUid));
+      if (snap.exists()) {
+        setReviewingSenderLiveFp((snap.data() as UserKeyBundle).keyFingerprint);
+      }
+    } catch {
+      // Fallback to request.fromFingerprint
+    }
+  }, []);
+
+  // Verify E2EE codes & atomically accept mutual friendship + delete pending request
+  const handleAcceptFriendRequest = useCallback(
+    async (
+      req: FriendRequest,
+      verifiedFingerprint: string,
+      group: string,
+      nickname: string
+    ) => {
+      if (!user || !deviceIdentity) return;
+      const safeGroup = Array.from(group).slice(0, 40).join('') || 'Friends';
+      const safeNick = Array.from(nickname).slice(0, 60).join('');
+      const myBuddyRef = doc(db, 'buddies', `${user.uid}_${req.fromUid}`);
+      const theirBuddyRef = doc(db, 'buddies', `${req.fromUid}_${user.uid}`);
+      const reqRef = doc(db, 'friendRequests', req.id);
+
+      try {
+        const batch = writeBatch(db);
+        batch.set(myBuddyRef, {
+          ownerId: user.uid,
+          contactUid: req.fromUid,
+          group: safeGroup,
+          nickname: safeNick,
+          verifiedE2ee: true,
+          verifiedFingerprint,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(theirBuddyRef, {
+          ownerId: req.fromUid,
+          contactUid: user.uid,
+          group: req.group || 'Friends',
+          nickname: '',
+          verifiedE2ee: true,
+          verifiedFingerprint: deviceIdentity.keyFingerprint,
+          createdAt: serverTimestamp(),
+        });
+        batch.delete(reqRef);
+        await batch.commit();
+
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(`Verified E2EE codes & accepted ${req.fromDisplayName}!`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `friendRequests/${req.id}`);
+      }
+    },
+    [user, deviceIdentity, showToast]
+  );
+
+  const handleDeclineOrCancelRequest = useCallback(
+    async (req: FriendRequest) => {
+      try {
+        await deleteDoc(doc(db, 'friendRequests', req.id));
+        showToast('Friend request removed');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `friendRequests/${req.id}`);
+      }
+    },
+    [showToast]
+  );
+
+  // Mute / Unmute user
+  const handleToggleMuteUser = useCallback(
+    async (targetUid: string, targetName: string) => {
+      if (!user || targetUid === user.uid) return;
+      const muteId = `${user.uid}_${targetUid}`;
+      const muteRef = doc(db, 'mutes', muteId);
+      try {
+        if (mutedUids.has(targetUid)) {
+          await deleteDoc(muteRef);
+          showToast(`Unmuted ${targetName}`);
+        } else {
+          await setDoc(muteRef, {
+            ownerId: user.uid,
+            targetUid,
+            targetName: Array.from(targetName).slice(0, 60).join('') || 'User',
+            createdAt: serverTimestamp(),
+          });
+          showToast(`Muted notifications & BUZZ!! from ${targetName}`);
+        }
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `mutes/${muteId}`);
+      }
+    },
+    [user, mutedUids, showToast]
+  );
+
+  const handleUnmuteUser = useCallback(
+    async (targetUid: string) => {
+      if (!user) return;
+      const muteId = `${user.uid}_${targetUid}`;
+      try {
+        await deleteDoc(doc(db, 'mutes', muteId));
+        showToast('User unmuted');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `mutes/${muteId}`);
+      }
+    },
+    [user, showToast]
+  );
+
+  // Block / Unblock user
+  const handleBlockUser = useCallback(
+    async (targetUid: string, targetName: string) => {
+      if (!user || targetUid === user.uid) return;
+      if (blockedUids.has(targetUid)) {
+        showToast(`${targetName} is already blocked`);
+        return;
+      }
+      const blockId = `${user.uid}_${targetUid}`;
+      try {
+        await setDoc(doc(db, 'blocks', blockId), {
+          ownerId: user.uid,
+          targetUid,
+          targetName: Array.from(targetName).slice(0, 60).join('') || 'User',
+          createdAt: serverTimestamp(),
+        });
+        // Dissolve mutual friendship and remove any pending requests with blocked user
+        deleteDoc(doc(db, 'buddies', `${user.uid}_${targetUid}`)).catch(() => {});
+        deleteDoc(doc(db, 'buddies', `${targetUid}_${user.uid}`)).catch(() => {});
+        deleteDoc(doc(db, 'friendRequests', `${targetUid}_${user.uid}`)).catch(() => {});
+        deleteDoc(doc(db, 'friendRequests', `${user.uid}_${targetUid}`)).catch(() => {});
+
+        const dmId = makeDmId(user.uid, targetUid);
+        closeTab(dmId);
+        if (activeConversationId === dmId) {
+          setMobileShowingChat(false);
+        }
+        showToast(`Blocked ${targetName}`);
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `blocks/${blockId}`);
+      }
+    },
+    [user, blockedUids, closeTab, activeConversationId, showToast]
+  );
+
+  const handleUnblockUser = useCallback(
+    async (targetUid: string) => {
+      if (!user) return;
+      const blockId = `${user.uid}_${targetUid}`;
+      try {
+        await deleteDoc(doc(db, 'blocks', blockId));
+        showToast('User unblocked');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `blocks/${blockId}`);
+      }
+    },
+    [user, showToast]
+  );
+
   const handleStartDm = useCallback(
     async (target: UserProfile) => {
-      const current = await requireAuth();
-      if (!current || target.uid === current.uid) return;
-      const dmId = makeDmId(current.uid, target.uid);
+      if (!user || target.uid === user.uid) return;
+      if (blockedUids.has(target.uid)) {
+        showToast('Unblock this user before messaging');
+        return;
+      }
+      const dmId = makeDmId(user.uid, target.uid);
       const ref = doc(db, 'conversations', dmId);
       try {
         const existing = await getDoc(ref);
         if (existing.exists()) {
-          if (existing.data()?.type !== 'dm') {
-            return;
-          }
+          if (existing.data()?.type !== 'dm') return;
         } else {
           await setDoc(ref, {
             type: 'dm',
@@ -922,8 +1404,8 @@ export function App() {
             name: Array.from(target.displayName).slice(0, 80).join(''),
             topic: 'Private Post-Quantum Encrypted Chat',
             icon: '',
-            ownerId: current.uid,
-            participantIds: [current.uid, target.uid].sort(),
+            ownerId: user.uid,
+            participantIds: [user.uid, target.uid].sort(),
             lastMessageId: '',
             lastMessageText: '',
             lastMessageSender: '',
@@ -931,18 +1413,23 @@ export function App() {
             lastMessageAt: serverTimestamp(),
             createdAt: serverTimestamp(),
           });
-          // Immediately generate & wrap a 256-bit DM key for both participants via ML-KEM-768 + ECDH
           if (deviceIdentity) {
             const cek = generateConversationKeyBytes();
             cekCacheRef.current.set(dmId, cek);
-            await writeKeyBoxForRecipient(dmId, cek, current.uid, current.uid, {
+            await writeKeyBoxForRecipient(dmId, cek, user.uid, user.uid, {
               pqPublicKey: deviceIdentity.pqPublicKeyB64,
               ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
               keyVersion: deviceIdentity.keyVersion,
             });
-            const targetKeys = userKeysMap.get(target.uid);
-            if (targetKeys) {
-              await writeKeyBoxForRecipient(dmId, cek, current.uid, target.uid, targetKeys);
+            const targetKeySnap = await getDoc(doc(db, 'userKeys', target.uid));
+            if (targetKeySnap.exists()) {
+              await writeKeyBoxForRecipient(
+                dmId,
+                cek,
+                user.uid,
+                target.uid,
+                targetKeySnap.data() as UserKeyBundle
+              );
             }
           }
         }
@@ -951,13 +1438,12 @@ export function App() {
         handleFirestoreError(err, OperationType.WRITE, `conversations/${dmId}`);
       }
     },
-    [requireAuth, openConversation, deviceIdentity, userKeysMap, writeKeyBoxForRecipient]
+    [user, blockedUids, openConversation, deviceIdentity, writeKeyBoxForRecipient, showToast]
   );
 
   const handleCreateRoom = useCallback(
     async (name: string, topic: string, icon: string) => {
-      const current = await requireAuth();
-      if (!current) return;
+      if (!user) return;
       try {
         const created = await addDoc(collection(db, 'conversations'), {
           type: 'room',
@@ -965,8 +1451,8 @@ export function App() {
           name: Array.from(name).slice(0, 80).join(''),
           topic: Array.from(topic).slice(0, 160).join(''),
           icon: Array.from(icon).slice(0, 16).join(''),
-          ownerId: current.uid,
-          participantIds: [current.uid],
+          ownerId: user.uid,
+          participantIds: [user.uid],
           lastMessageId: '',
           lastMessageText: '',
           lastMessageSender: '',
@@ -977,20 +1463,11 @@ export function App() {
         if (deviceIdentity) {
           const cek = generateConversationKeyBytes();
           cekCacheRef.current.set(created.id, cek);
-          await writeKeyBoxForRecipient(created.id, cek, current.uid, current.uid, {
+          await writeKeyBoxForRecipient(created.id, cek, user.uid, user.uid, {
             pqPublicKey: deviceIdentity.pqPublicKeyB64,
             ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
             keyVersion: deviceIdentity.keyVersion,
           });
-          // Pre-wrap for currently registered members so they can join seamlessly
-          const entries = Array.from(userKeysMap.values()).filter((b) => b.uid !== current.uid).slice(0, 20);
-          await Promise.all(
-            entries.map((bundle) =>
-              writeKeyBoxForRecipient(created.id, cek, current.uid, bundle.uid, bundle).catch(
-                () => {}
-              )
-            )
-          );
         }
         playActionSound('buddyAction', soundSettingsRef.current);
         showToast(`Created encrypted room "${name}"`);
@@ -999,12 +1476,12 @@ export function App() {
         handleFirestoreError(err, OperationType.CREATE, 'conversations');
       }
     },
-    [requireAuth, openConversation, deviceIdentity, userKeysMap, writeKeyBoxForRecipient, showToast]
+    [user, openConversation, deviceIdentity, writeKeyBoxForRecipient, showToast]
   );
 
   const handleDeleteRoom = useCallback(
     async (conversationId: string) => {
-      if (!auth.currentUser) return;
+      if (!user) return;
       try {
         await deleteDoc(doc(db, 'conversations', conversationId));
         closeTab(conversationId);
@@ -1014,61 +1491,31 @@ export function App() {
         handleFirestoreError(err, OperationType.DELETE, `conversations/${conversationId}`);
       }
     },
-    [closeTab, showToast]
-  );
-
-  const handleAddBuddy = useCallback(
-    async (target: UserProfile, group: string, nickname: string) => {
-      const current = await requireAuth();
-      if (!current || target.uid === current.uid) return;
-      const buddyId = `${current.uid}_${target.uid}`;
-      const buddyRef = doc(db, 'buddies', buddyId);
-      const safeGroup = Array.from(group).slice(0, 40).join('') || 'Friends';
-      const safeNickname = Array.from(nickname).slice(0, 60).join('');
-      try {
-        const existing = await getDoc(buddyRef);
-        if (existing.exists()) {
-          await updateDoc(buddyRef, {
-            group: safeGroup,
-            nickname: safeNickname,
-          });
-        } else {
-          await setDoc(buddyRef, {
-            ownerId: current.uid,
-            contactUid: target.uid,
-            group: safeGroup,
-            nickname: safeNickname,
-            createdAt: serverTimestamp(),
-          });
-        }
-        playActionSound('buddyAction', soundSettingsRef.current);
-        showToast(`Added ${target.displayName} to ${safeGroup}`);
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `buddies/${buddyId}`);
-      }
-    },
-    [requireAuth, showToast]
+    [user, closeTab, showToast]
   );
 
   const handleRemoveBuddy = useCallback(
     async (buddyId: string) => {
-      if (!auth.currentUser) return;
+      if (!user) return;
+      const entry = buddies.find((b) => b.id === buddyId);
       try {
         await deleteDoc(doc(db, 'buddies', buddyId));
-        showToast('Removed buddy from list');
+        if (entry) {
+          deleteDoc(doc(db, 'buddies', `${entry.contactUid}_${user.uid}`)).catch(() => {});
+        }
+        showToast('Removed friend from list');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `buddies/${buddyId}`);
       }
     },
-    [showToast]
+    [user, buddies, showToast]
   );
 
   const handleUpdateStatus = useCallback(
     async (status: PresenceStatus) => {
-      const current = await requireAuth();
-      if (!current) return;
+      if (!user) return;
       try {
-        await updateDoc(doc(db, 'profiles', current.uid), {
+        await updateDoc(doc(db, 'profiles', user.uid), {
           status,
           lastSeenAt: serverTimestamp(),
         });
@@ -1079,47 +1526,62 @@ export function App() {
         });
         playActionSound('buddyAction', soundSettingsRef.current);
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
+        handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
       }
     },
-    [requireAuth]
+    [user]
   );
 
   const handleUpdateStatusMessage = useCallback(
     async (statusMessage: string) => {
-      const current = await requireAuth();
-      if (!current) return;
+      if (!user) return;
       try {
-        await updateDoc(doc(db, 'profiles', current.uid), {
+        await updateDoc(doc(db, 'profiles', user.uid), {
           statusMessage: statusMessage.slice(0, 140),
           lastSeenAt: serverTimestamp(),
         });
         showToast('Status message updated');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
+        handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
       }
     },
-    [requireAuth, showToast]
+    [user, showToast]
   );
 
   const handleSaveProfile = useCallback(
-    async (displayName: string, handle: string, statusMessage: string) => {
-      const current = await requireAuth();
-      if (!current) return;
+    async (displayName: string, newHandle: string, statusMessage: string) => {
+      if (!user || !myProfile) return;
+      const oldHandle = myProfile.handle;
+      if (newHandle !== oldHandle) {
+        const available = await isHandleAvailableForUser(user.uid, newHandle);
+        if (!available) {
+          throw new Error(`The YaPoo ID @${newHandle} is already taken. Try another one.`);
+        }
+      }
       try {
-        await updateDoc(doc(db, 'profiles', current.uid), {
+        const batch = writeBatch(db);
+        batch.update(doc(db, 'profiles', user.uid), {
           displayName,
-          handle,
+          handle: newHandle,
           statusMessage,
           lastSeenAt: serverTimestamp(),
         });
+        if (newHandle !== oldHandle) {
+          batch.set(doc(db, 'handleDirectory', newHandle), {
+            handle: newHandle,
+            uid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+          batch.delete(doc(db, 'handleDirectory', oldHandle));
+        }
+        await batch.commit();
         playActionSound('buddyAction', soundSettingsRef.current);
         showToast('Profile saved');
       } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `profiles/${current.uid}`);
+        handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
       }
     },
-    [requireAuth, showToast]
+    [user, myProfile, isHandleAvailableForUser, showToast]
   );
 
   const clearTypingIndicator = useCallback(async (convId: string, uid: string) => {
@@ -1131,11 +1593,11 @@ export function App() {
   }, []);
 
   const handleTypingActivity = useCallback(() => {
-    if (!auth.currentUser || !activeConversationId) return;
-    const uid = auth.currentUser.uid;
+    if (!user || !activeConversationId) return;
+    const uid = user.uid;
     const convId = activeConversationId;
     const senderName = Array.from(
-      (myProfile?.displayName || auth.currentUser.displayName || '').trim() || 'YaPoo Member'
+      (myProfile?.displayName || user.displayName || '').trim() || 'YaPoo Member'
     )
       .slice(0, 60)
       .join('');
@@ -1156,12 +1618,11 @@ export function App() {
     typingTimerRef.current = window.setTimeout(() => {
       clearTypingIndicator(convId, uid);
     }, 4500);
-  }, [activeConversationId, myProfile?.displayName, clearTypingIndicator]);
+  }, [user, activeConversationId, myProfile?.displayName, clearTypingIndicator]);
 
   const handleSendMessage = useCallback(
     async (text: string) => {
-      const current = await requireAuth();
-      if (!current || !activeConversationId) return;
+      if (!user || !activeConversationId) return;
       const cek = cekCacheRef.current.get(activeConversationId);
       if (!cek) {
         showToast('Waiting for post-quantum encryption key exchange...');
@@ -1169,11 +1630,11 @@ export function App() {
       }
 
       const senderName = Array.from(
-        (myProfile?.displayName || current.displayName || '').trim() || 'YaPoo Member'
+        (myProfile?.displayName || user.displayName || '').trim() || 'YaPoo Member'
       )
         .slice(0, 60)
         .join('');
-      const senderPhoto = (myProfile?.photoURL || current.photoURL || '').slice(0, 500);
+      const senderPhoto = (myProfile?.photoURL || user.photoURL || '').slice(0, 500);
       const cleanText = Array.from(text.trim()).slice(0, 1500).join('');
       if (!cleanText) return;
 
@@ -1181,7 +1642,7 @@ export function App() {
         cek,
         cleanText,
         activeConversationId,
-        current.uid
+        user.uid
       );
 
       const msgPath = `conversations/${activeConversationId}/messages`;
@@ -1189,7 +1650,7 @@ export function App() {
         const batch = writeBatch(db);
         const msgRef = doc(collection(db, msgPath));
         batch.set(msgRef, {
-          senderId: current.uid,
+          senderId: user.uid,
           senderName,
           senderPhotoURL: senderPhoto,
           text: ENCRYPTED_PLACEHOLDER,
@@ -1204,29 +1665,27 @@ export function App() {
           lastMessageId: msgRef.id,
           lastMessageText: ENCRYPTED_PLACEHOLDER,
           lastMessageSender: senderName,
-          lastMessageSenderId: current.uid,
+          lastMessageSenderId: user.uid,
           lastMessageAt: serverTimestamp(),
         });
         await batch.commit();
         playActionSound('outgoingMessage', soundSettingsRef.current);
-        clearTypingIndicator(activeConversationId, current.uid);
+        clearTypingIndicator(activeConversationId, user.uid);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, msgPath);
       }
     },
-    [requireAuth, activeConversationId, myProfile, clearTypingIndicator, showToast]
+    [user, activeConversationId, myProfile, clearTypingIndicator, showToast]
   );
 
   const handleSendBuzz = useCallback(async () => {
-    if (buzzCooldown > 0) return;
-    const current = await requireAuth();
-    if (!current || !activeConversationId) return;
+    if (buzzCooldown > 0 || !user || !activeConversationId) return;
     const senderName = Array.from(
-      (myProfile?.displayName || current.displayName || '').trim() || 'YaPoo Member'
+      (myProfile?.displayName || user.displayName || '').trim() || 'YaPoo Member'
     )
       .slice(0, 60)
       .join('');
-    const senderPhoto = (myProfile?.photoURL || current.photoURL || '').slice(0, 500);
+    const senderPhoto = (myProfile?.photoURL || user.photoURL || '').slice(0, 500);
     const msgPath = `conversations/${activeConversationId}/messages`;
 
     setBuzzCooldown(5);
@@ -1234,7 +1693,7 @@ export function App() {
       const batch = writeBatch(db);
       const msgRef = doc(collection(db, msgPath));
       batch.set(msgRef, {
-        senderId: current.uid,
+        senderId: user.uid,
         senderName,
         senderPhotoURL: senderPhoto,
         text: 'BUZZ!!!',
@@ -1249,18 +1708,18 @@ export function App() {
         lastMessageId: msgRef.id,
         lastMessageText: 'BUZZ!!!',
         lastMessageSender: senderName,
-        lastMessageSenderId: current.uid,
+        lastMessageSenderId: user.uid,
         lastMessageAt: serverTimestamp(),
       });
       await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, msgPath);
     }
-  }, [buzzCooldown, requireAuth, activeConversationId, myProfile]);
+  }, [buzzCooldown, user, activeConversationId, myProfile]);
 
   const handleDeleteMessage = useCallback(
     async (messageId: string) => {
-      if (!auth.currentUser || !activeConversationId) return;
+      if (!user || !activeConversationId) return;
       const msgDocPath = `conversations/${activeConversationId}/messages/${messageId}`;
       try {
         await deleteDoc(doc(db, 'conversations', activeConversationId, 'messages', messageId));
@@ -1268,7 +1727,7 @@ export function App() {
         handleFirestoreError(err, OperationType.DELETE, msgDocPath);
       }
     },
-    [activeConversationId]
+    [user, activeConversationId]
   );
 
   const handleExportKeyBackup = useCallback(() => {
@@ -1305,7 +1764,6 @@ export function App() {
     const synced = await publishUserKeyBundle(rotated);
     setDeviceIdentity(synced);
 
-    // Re-wrap all cached conversation keys to the newly rotated device keypair
     for (const [convId, cek] of cekCacheRef.current.entries()) {
       await writeKeyBoxForRecipient(convId, cek, user.uid, user.uid, {
         pqPublicKey: synced.pqPublicKeyB64,
@@ -1317,29 +1775,38 @@ export function App() {
     playActionSound('buddyAction', soundSettingsRef.current);
   }, [user, deviceIdentity, publishUserKeyBundle, writeKeyBoxForRecipient]);
 
-  const totalUnread = Object.values(unreadCounts).reduce((sum, n) => sum + n, 0);
-  const existingBuddyUids = useMemo(
-    () => new Set(buddies.map((b) => b.contactUid)),
-    [buddies]
-  );
+  // STRICT AUTHENTICATION GATE: Block ALL access until successfully logged in!
+  if (!authReady || !user) {
+    return (
+      <LoginGate
+        loading={!authReady}
+        signingIn={signingIn}
+        authNotice={authNotice}
+        onSignIn={handleSignInClick}
+      />
+    );
+  }
 
-  const activePartnerSecurity = useMemo(() => {
-    if (!activeConversation || activeConversation.type !== 'dm' || !user) return null;
+  const totalUnread =
+    Object.values(unreadCounts).reduce((sum, n) => sum + n, 0) + incomingRequests.length;
+
+  const activePartnerSecurity = (() => {
+    if (!activeConversation || activeConversation.type !== 'dm') return null;
     const otherUid = activeConversation.participantIds.find((id) => id !== user.uid);
     if (!otherUid) return null;
     const partnerProfile = profilesMap.get(otherUid);
-    const partnerKeys = userKeysMap.get(otherUid);
+    const buddyEntry = buddies.find((b) => b.contactUid === otherUid);
     return {
-      displayName: partnerProfile?.displayName || activeConversation.name,
-      fingerprint: partnerKeys?.keyFingerprint || null,
-      algorithm: partnerKeys?.algorithm || PQ_ALGORITHM,
+      displayName: buddyEntry?.nickname || partnerProfile?.displayName || activeConversation.name,
+      fingerprint: partnerKeyBundle?.keyFingerprint || buddyEntry?.verifiedFingerprint || null,
+      verified: Boolean(buddyEntry?.verifiedE2ee),
+      algorithm: partnerKeyBundle?.algorithm || PQ_ALGORITHM,
     };
-  }, [activeConversation, user, profilesMap, userKeysMap]);
+  })();
 
   const hasActiveCek = Boolean(
     activeConversationId && cekCacheRef.current.has(activeConversationId)
   );
-  // Depend on activeCekVersion so React re-renders once CEK unwraps
   void activeCekVersion;
 
   const showSidebarPane = !isMobileLayout || !mobileShowingChat;
@@ -1362,12 +1829,11 @@ export function App() {
               <h1 className="brand-title">
                 YaPoo<span className="brand-bang">!</span> Messenger
               </h1>
-              <span className="brand-tagline">Post-Quantum Encrypted · Desktop &amp; Mobile</span>
+              <span className="brand-tagline">Private · Post-Quantum Encrypted</span>
             </div>
           </div>
 
           <div className="topbar-actions">
-            {/* Desktop / Mobile View Switcher */}
             <div className="view-toggle" role="group" aria-label="Layout Mode">
               <button
                 type="button"
@@ -1409,85 +1875,49 @@ export function App() {
               type="button"
               className="topbar-icon-btn"
               onClick={() => setSettingsModalTab('sounds')}
-              title="Sound, Animation & Post-Quantum Encryption Settings"
+              title="Sounds, Custom MP3s, Animations, PQ E2EE & Privacy"
               aria-label="Open Settings"
               id="open-settings-btn"
             >
               <Settings size={16} />
             </button>
 
-            {authReady && user ? (
-              <>
-                <span className="topbar-user-pill view-toggle-desktop-hide">
-                  <Avatar
-                    name={myProfile?.displayName || user.displayName || 'Me'}
-                    photoURL={myProfile?.photoURL || user.photoURL || ''}
-                    size="xs"
-                  />
-                  <span>{myProfile?.displayName || user.displayName || 'Signed In'}</span>
-                </span>
-                <button
-                  type="button"
-                  className="topbar-icon-btn"
-                  onClick={handleSignOut}
-                  title="Sign Out"
-                  aria-label="Sign Out"
-                  id="topbar-signout-btn"
-                >
-                  <LogOut size={16} />
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="topbar-signin-btn"
-                onClick={handleSignInClick}
-                id="topbar-signin-btn"
-              >
-                <LogIn size={14} /> Sign in with Google
-              </button>
-            )}
+            <span className="topbar-user-pill view-toggle-desktop-hide">
+              <Avatar
+                name={myProfile?.displayName || user.displayName || 'Me'}
+                photoURL={myProfile?.photoURL || user.photoURL || ''}
+                size="xs"
+              />
+              <span>{myProfile?.displayName || user.displayName || 'Signed In'}</span>
+            </span>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={handleSignOut}
+              title="Sign Out"
+              aria-label="Sign Out"
+              id="topbar-signout-btn"
+            >
+              <LogOut size={16} />
+            </button>
           </div>
         </header>
-
-        {/* Auth / Embedded Preview Fallback Notice */}
-        {authNotice && (
-          <div className="alert-banner" role="alert">
-            <span>{authNotice.message}</span>
-            <div className="alert-banner-actions">
-              {authNotice.showStandaloneLink && (
-                <a
-                  href={getStandaloneUrl()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="standalone-link"
-                >
-                  <ExternalLink size={13} /> Open in Browser to Sign In
-                </a>
-              )}
-              <button
-                type="button"
-                className="alert-dismiss"
-                aria-label="Dismiss notice"
-                onClick={() => setAuthNotice(null)}
-              >
-                <X size={15} />
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Workspace */}
         <div className="workspace">
           {showSidebarPane && (
             <BuddySidebar
-              isAuthenticated={Boolean(user)}
               isMobileLayout={isMobileLayout}
               mobileTab={mobileTab}
               myProfile={myProfile}
               statusPulse={statusPulse}
               profilesMap={profilesMap}
               buddies={buddies}
+              incomingRequests={incomingRequests}
+              outgoingRequests={outgoingRequests}
+              mutedUids={mutedUids}
+              blockedUids={blockedUids}
               rooms={rooms}
               dms={dms}
               activeConversationId={activeConversationId}
@@ -1501,31 +1931,30 @@ export function App() {
               onToggleAnimations={toggleAnimations}
               onTestBuzz={() => triggerFullScreenBuzz(undefined, true)}
               onOpenSettings={(tab) => setSettingsModalTab(tab)}
-              onSignIn={handleSignInClick}
               onSignOut={handleSignOut}
               onUpdateStatus={handleUpdateStatus}
               onUpdateStatusMessage={handleUpdateStatusMessage}
               onOpenConversation={openConversation}
               onStartDm={handleStartDm}
+              onReviewFriendRequest={handleOpenReviewFriendRequest}
+              onCancelOutgoingRequest={handleDeclineOrCancelRequest}
+              onToggleMute={handleToggleMuteUser}
+              onBlockUser={handleBlockUser}
               onRemoveBuddy={handleRemoveBuddy}
-              onOpenAddBuddy={async () => {
-                const authed = await requireAuth();
-                if (authed) setShowAddBuddy(true);
-              }}
-              onOpenCreateRoom={async () => {
-                const authed = await requireAuth();
-                if (authed) setShowCreateRoom(true);
-              }}
+              onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
+              onOpenCreateRoom={() => setShowCreateRoom(true)}
               onOpenEditProfile={() => setShowEditProfile(true)}
             />
           )}
 
           {showChatPane && (
             <ChatStage
-              isAuthenticated={Boolean(user)}
               isMobileLayout={isMobileLayout}
               myProfile={myProfile}
               profilesMap={profilesMap}
+              buddies={buddies}
+              mutedUids={mutedUids}
+              blockedUids={blockedUids}
               openTabs={openTabs}
               activeConversation={activeConversation}
               messages={decryptedMessages}
@@ -1542,14 +1971,14 @@ export function App() {
               onDeleteMessage={handleDeleteMessage}
               onDeleteRoom={handleDeleteRoom}
               onTypingActivity={handleTypingActivity}
-              onSignIn={handleSignInClick}
               onOpenFirstRoom={() => {
                 if (rooms[0]) openConversation(rooms[0].id);
               }}
-              onOpenCreateRoom={async () => {
-                const authed = await requireAuth();
-                if (authed) setShowCreateRoom(true);
-              }}
+              onOpenCreateRoom={() => setShowCreateRoom(true)}
+              onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
+              onSendFriendRequestByUid={handleSendFriendRequestByUid}
+              onToggleMuteUser={handleToggleMuteUser}
+              onBlockUser={handleBlockUser}
               onOpenSecuritySettings={() => setSettingsModalTab('security')}
             />
           )}
@@ -1577,7 +2006,7 @@ export function App() {
         >
           {toast.variant === 'buzz' ? (
             <BellRing size={15} />
-          ) : toast.text.includes('encrypted') ? (
+          ) : toast.text.includes('E2EE') || toast.text.includes('encrypted') ? (
             <ShieldCheck size={15} />
           ) : (
             <Sparkles size={15} />
@@ -1591,16 +2020,38 @@ export function App() {
         <SettingsModal
           initialTab={settingsModalTab}
           soundSettings={soundSettings}
+          customMp3s={customMp3s}
           animationsEnabled={animationsEnabled}
           deviceIdentity={deviceIdentity}
+          mutes={mutes}
+          blocks={blocks}
           partnerSecurity={activePartnerSecurity}
           onUpdateSoundSettings={updateSoundSettings}
+          onUploadMp3={handleUploadMp3}
+          onDeleteMp3={handleDeleteMp3}
           onToggleAnimations={toggleAnimations}
           onTestBuzz={() => triggerFullScreenBuzz(undefined, true)}
           onExportKeyBackup={handleExportKeyBackup}
           onImportKeyBackup={handleImportKeyBackup}
           onRotateKeys={handleRotateKeys}
+          onUnmuteUser={handleUnmuteUser}
+          onUnblockUser={handleUnblockUser}
           onClose={() => setSettingsModalTab(null)}
+        />
+      )}
+
+      {reviewingRequest && deviceIdentity && (
+        <AcceptFriendModal
+          request={reviewingRequest}
+          myFingerprint={deviceIdentity.keyFingerprint}
+          liveSenderFingerprint={reviewingSenderLiveFp}
+          onAccept={handleAcceptFriendRequest}
+          onDecline={handleDeclineOrCancelRequest}
+          onBlock={handleBlockUser}
+          onClose={() => {
+            setReviewingRequest(null);
+            setReviewingSenderLiveFp(null);
+          }}
         />
       )}
 
@@ -1611,14 +2062,12 @@ export function App() {
         />
       )}
 
-      {showAddBuddy && user && (
-        <AddBuddyModal
-          myUid={user.uid}
-          existingBuddyUids={existingBuddyUids}
-          allProfiles={profiles}
-          onClose={() => setShowAddBuddy(false)}
-          onAddBuddy={handleAddBuddy}
-          onStartDm={handleStartDm}
+      {showSendFriendRequest && myProfile && (
+        <SendFriendRequestModal
+          myHandle={myProfile.handle}
+          myFingerprint={deviceIdentity?.keyFingerprint || null}
+          onClose={() => setShowSendFriendRequest(false)}
+          onSendRequest={handleSendFriendRequestByHandle}
         />
       )}
 

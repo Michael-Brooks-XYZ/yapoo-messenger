@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
+  BellOff,
   BellRing,
   Lock,
-  LogIn,
   MessageSquarePlus,
   Send,
   ShieldAlert,
   ShieldCheck,
   Smile,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { CLASSIC_EMOTICONS, parseEmoticons } from '../emoticons';
@@ -17,6 +19,7 @@ import {
   STATUS_META,
   formatShortTime,
   isProfileOnline,
+  type BuddyEntry,
   type Conversation,
   type DecryptedChatMessage,
   type TypingUser,
@@ -25,10 +28,12 @@ import {
 import { Avatar } from './Avatar';
 
 interface ChatStageProps {
-  isAuthenticated: boolean;
   isMobileLayout: boolean;
   myProfile: UserProfile | null;
   profilesMap: Map<string, UserProfile>;
+  buddies: BuddyEntry[];
+  mutedUids: Set<string>;
+  blockedUids: Set<string>;
   openTabs: Conversation[];
   activeConversation: Conversation | null;
   messages: DecryptedChatMessage[];
@@ -45,17 +50,22 @@ interface ChatStageProps {
   onDeleteMessage: (messageId: string) => Promise<void>;
   onDeleteRoom: (conversationId: string) => Promise<void>;
   onTypingActivity: () => void;
-  onSignIn: () => void;
   onOpenFirstRoom: () => void;
   onOpenCreateRoom: () => void;
+  onOpenSendFriendRequest: () => void;
+  onSendFriendRequestByUid: (targetUid: string, targetName: string) => Promise<void>;
+  onToggleMuteUser: (targetUid: string, targetName: string) => void;
+  onBlockUser: (targetUid: string, targetName: string) => void;
   onOpenSecuritySettings: () => void;
 }
 
 export function ChatStage({
-  isAuthenticated,
   isMobileLayout,
   myProfile,
   profilesMap,
+  buddies,
+  mutedUids,
+  blockedUids,
   openTabs,
   activeConversation,
   messages,
@@ -72,45 +82,62 @@ export function ChatStage({
   onDeleteMessage,
   onDeleteRoom,
   onTypingActivity,
-  onSignIn,
   onOpenFirstRoom,
   onOpenCreateRoom,
+  onOpenSendFriendRequest,
+  onSendFriendRequestByUid,
+  onToggleMuteUser,
+  onBlockUser,
   onOpenSecuritySettings,
 }: ChatStageProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [showEmoticons, setShowEmoticons] = useState(false);
+  const [senderMenu, setSenderMenu] = useState<{
+    msgId: string;
+    uid: string;
+    name: string;
+  } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const buddyUids = new Set(buddies.map((b) => b.contactUid));
+  const visibleMessages = messages.filter((m) => !blockedUids.has(m.senderId));
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, activeConversation?.id]);
+  }, [visibleMessages.length, activeConversation?.id]);
 
   useEffect(() => {
     setShowEmoticons(false);
+    setSenderMenu(null);
   }, [activeConversation?.id]);
 
   const getConversationMeta = (conv: Conversation) => {
     if (conv.type === 'room') {
       return {
         title: conv.name,
-        subtitle: conv.topic || 'Public Chat Room',
+        subtitle: conv.topic || 'Encrypted Chat Room',
         icon: conv.icon || '💬',
         partner: null as UserProfile | null,
+        partnerUid: null as string | null,
+        isVerifiedFriend: false,
       };
     }
-    const otherUid = conv.participantIds.find((id) => id !== myProfile?.uid);
+    const otherUid = conv.participantIds.find((id) => id !== myProfile?.uid) || null;
     const partner = otherUid ? profilesMap.get(otherUid) || null : null;
+    const buddyEntry = otherUid ? buddies.find((b) => b.contactUid === otherUid) : null;
     const online = partner ? isProfileOnline(partner) : false;
     return {
-      title: partner?.displayName || conv.name || 'Direct Chat',
+      title: buddyEntry?.nickname || partner?.displayName || conv.name || 'Direct Chat',
       subtitle: partner
         ? partner.statusMessage ||
           `@${partner.handle} · ${online ? STATUS_META[partner.status].label : 'Offline'}`
         : 'Private direct message',
       icon: null,
       partner,
+      partnerUid: otherUid,
+      isVerifiedFriend: Boolean(buddyEntry?.verifiedE2ee),
     };
   };
 
@@ -133,69 +160,65 @@ export function ChatStage({
     inputRef.current?.focus();
   };
 
-  // Welcome / Empty state
+  // Welcome / Empty state (signed-in only)
   if (!activeConversation) {
     return (
       <main className="welcome-stage" aria-label="Welcome to YaPoo Messenger">
         <img src="/icon-512.png" alt="YaPoo Messenger icon" className="welcome-logo" />
         <h2 className="welcome-heading">
-          {isAuthenticated
-            ? `Welcome back, ${myProfile?.displayName || 'friend'}!`
-            : 'Classic Instant Messaging, Reborn.'}
+          Welcome back, {myProfile?.displayName || 'friend'}!
         </h2>
         <p className="welcome-sub">
-          {isAuthenticated
-            ? 'Pick a chat room or buddy to start an ML-KEM-768 post-quantum encrypted chat, drop classic emoticons, or send a full-screen BUZZ!!'
-            : 'Classic Buddy Lists, multi-tab desktop IMs, mobile-first chats, customizable sounds, full-screen BUZZ!! alerts, and post-quantum end-to-end encryption.'}
+          Your account is private and hidden from any public directory. Share your{' '}
+          <code>@{myProfile?.handle || 'handle'}</code> with people you trust, verify E2EE codes
+          when accepting friend requests, or join a chat room.
         </p>
 
-        {!isAuthenticated ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
           <button
             type="button"
             className="welcome-cta"
-            onClick={onSignIn}
-            id="welcome-signin-btn"
+            onClick={onOpenSendFriendRequest}
+            id="welcome-add-friend-btn"
           >
-            <LogIn size={18} /> Sign in with Google to Start Chatting
+            <UserPlus size={16} /> Send Friend Request
           </button>
-        ) : (
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
-            <button
-              type="button"
-              className="welcome-cta"
-              onClick={onOpenFirstRoom}
-              id="welcome-join-lobby-btn"
-            >
-              Join Lobby Chat Room
-            </button>
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={onOpenCreateRoom}
-              style={{ padding: '11px 18px', borderRadius: '999px' }}
-            >
-              <MessageSquarePlus size={16} /> Create a Room
-            </button>
-          </div>
-        )}
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onOpenFirstRoom}
+            style={{ padding: '11px 18px', borderRadius: '999px' }}
+            id="welcome-join-lobby-btn"
+          >
+            Open Lobby Room
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onOpenCreateRoom}
+            style={{ padding: '11px 18px', borderRadius: '999px' }}
+          >
+            <MessageSquarePlus size={16} /> Create a Room
+          </button>
+        </div>
 
         <div className="feature-strip">
           <div className="feature-item">
             <h3 className="feature-item-title">Post-Quantum E2EE</h3>
             <p className="feature-item-desc">
-              Hybrid ML-KEM-768 + ECDH P-256 + AES-256-GCM encryption protects every message on your device.
+              Hybrid ML-KEM-768 + ECDH P-256 + AES-256-GCM encryption with friend-acceptance code verification.
             </p>
           </div>
           <div className="feature-item">
-            <h3 className="feature-item-title">BUZZ!! &amp; Custom Sounds</h3>
+            <h3 className="feature-item-title">Private &amp; Controlled</h3>
             <p className="feature-item-desc">
-              Shake the screen on incoming buzzes, customize action sounds, and test them anytime.
+              No public user directory. Send friend requests by exact @handle, mute notifications, or block users.
             </p>
           </div>
           <div className="feature-item">
-            <h3 className="feature-item-title">Desktop &amp; Mobile</h3>
+            <h3 className="feature-item-title">Custom MP3s &amp; BUZZ!!</h3>
             <p className="feature-item-desc">
-              Multi-tab desktop IM workbench that adapts seamlessly into a thumb-friendly mobile app.
+              Upload your own MP3 alerts, test sounds &amp; full-screen buzz shakes, or disable animations anytime.
             </p>
           </div>
         </div>
@@ -205,9 +228,8 @@ export function ChatStage({
 
   const meta = getConversationMeta(activeConversation);
   const canDeleteRoom =
-    isAuthenticated &&
-    activeConversation.type === 'room' &&
-    activeConversation.ownerId === myProfile?.uid;
+    activeConversation.type === 'room' && activeConversation.ownerId === myProfile?.uid;
+  const isDmPartnerMuted = Boolean(meta.partnerUid && mutedUids.has(meta.partnerUid));
 
   return (
     <main className="chat-stage" aria-label={`Chat: ${meta.title}`}>
@@ -299,13 +321,21 @@ export function ChatStage({
                 onClick={onOpenSecuritySettings}
                 title={
                   hasEncryptionKey
-                    ? 'End-to-end encrypted with ML-KEM-768 + ECDH P-256 + AES-256-GCM. Click to verify fingerprints.'
-                    : 'Waiting for post-quantum key exchange with a room member'
+                    ? 'End-to-end encrypted with ML-KEM-768 + ECDH P-256 + AES-256-GCM. Click to view codes.'
+                    : 'Waiting for post-quantum key exchange'
                 }
                 id="chat-pq-badge"
               >
                 {hasEncryptionKey ? <ShieldCheck size={12} /> : <ShieldAlert size={12} />}
-                <span>{hasEncryptionKey ? 'PQ-E2EE' : isSyncingKey ? 'Syncing Key...' : 'Key Needed'}</span>
+                <span>
+                  {hasEncryptionKey
+                    ? meta.isVerifiedFriend
+                      ? 'Verified E2EE'
+                      : 'PQ-E2EE'
+                    : isSyncingKey
+                      ? 'Syncing Key...'
+                      : 'Key Needed'}
+                </span>
               </button>
             </div>
             <div className="chat-header-sub">{meta.subtitle}</div>
@@ -313,6 +343,31 @@ export function ChatStage({
         </div>
 
         <div className="chat-header-actions">
+          {meta.partnerUid && (
+            <>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => onToggleMuteUser(meta.partnerUid!, meta.title)}
+                title={isDmPartnerMuted ? 'Unmute notifications from this friend' : 'Mute notifications from this friend'}
+                id="dm-mute-btn"
+              >
+                <BellOff size={14} color={isDmPartnerMuted ? 'var(--brand)' : undefined} />
+                {!isMobileLayout && <span>{isDmPartnerMuted ? 'Unmute' : 'Mute'}</span>}
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                style={{ color: 'var(--buzz)', borderColor: '#fecaca' }}
+                onClick={() => onBlockUser(meta.partnerUid!, meta.title)}
+                title="Block this user"
+                id="dm-block-btn"
+              >
+                <Ban size={14} />
+                {!isMobileLayout && <span>Block</span>}
+              </button>
+            </>
+          )}
           <button
             type="button"
             className="buzz-btn"
@@ -357,7 +412,7 @@ export function ChatStage({
           </div>
         )}
 
-        {messages.length === 0 ? (
+        {visibleMessages.length === 0 ? (
           <div
             style={{
               margin: 'auto',
@@ -377,7 +432,7 @@ export function ChatStage({
             </p>
           </div>
         ) : (
-          messages.map((msg) => {
+          visibleMessages.map((msg) => {
             if (msg.kind === 'buzz') {
               return (
                 <div key={msg.id} className="buzz-event">
@@ -392,13 +447,33 @@ export function ChatStage({
 
             const isMine = msg.senderId === myProfile?.uid;
             const segments = parseEmoticons(msg.displayText);
+            const menuOpen = senderMenu?.msgId === msg.id;
+            const isSenderMuted = mutedUids.has(msg.senderId);
+            const isSenderFriend = buddyUids.has(msg.senderId);
 
             return (
               <div key={msg.id} className={`message-row ${isMine ? 'mine' : ''}`}>
                 <Avatar name={msg.senderName} photoURL={msg.senderPhotoURL} size="xs" />
                 <div className="message-bubble">
                   <div className="message-meta">
-                    <span className="message-sender">{msg.senderName}</span>
+                    {!isMine ? (
+                      <button
+                        type="button"
+                        className="sender-action-trigger"
+                        onClick={() =>
+                          setSenderMenu(
+                            menuOpen
+                              ? null
+                              : { msgId: msg.id, uid: msg.senderId, name: msg.senderName }
+                          )
+                        }
+                        title="Friend request, mute, or block user"
+                      >
+                        {msg.senderName}
+                      </button>
+                    ) : (
+                      <span className="message-sender">{msg.senderName}</span>
+                    )}
                     {msg.decryptionState === 'decrypted' && (
                       <span
                         className="msg-lock-icon"
@@ -409,6 +484,44 @@ export function ChatStage({
                     )}
                     <span className="message-time">{formatShortTime(msg.createdAt)}</span>
                   </div>
+
+                  {menuOpen && (
+                    <div className="sender-popover" role="menu">
+                      {!isSenderFriend && (
+                        <button
+                          type="button"
+                          className="sender-popover-item"
+                          onClick={async () => {
+                            setSenderMenu(null);
+                            await onSendFriendRequestByUid(msg.senderId, msg.senderName);
+                          }}
+                        >
+                          <UserPlus size={12} /> Send Friend Request
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="sender-popover-item"
+                        onClick={() => {
+                          setSenderMenu(null);
+                          onToggleMuteUser(msg.senderId, msg.senderName);
+                        }}
+                      >
+                        <BellOff size={12} /> {isSenderMuted ? 'Unmute User' : 'Mute User'}
+                      </button>
+                      <button
+                        type="button"
+                        className="sender-popover-item danger"
+                        onClick={() => {
+                          setSenderMenu(null);
+                          onBlockUser(msg.senderId, msg.senderName);
+                        }}
+                      >
+                        <Ban size={12} /> Block User
+                      </button>
+                    </div>
+                  )}
+
                   <div
                     className={`message-body ${
                       msg.decryptionState === 'locked' ? 'locked-body' : ''
@@ -444,7 +557,7 @@ export function ChatStage({
 
       {/* Live Typing Indicator */}
       <div className="typing-bar" aria-live="polite">
-        {typingUsers.length > 0 && (
+        {typingUsers.filter((t) => !blockedUids.has(t.uid)).length > 0 && (
           <>
             <span className="typing-dots" aria-hidden="true">
               <span />
@@ -452,9 +565,13 @@ export function ChatStage({
               <span />
             </span>
             <span>
-              {typingUsers.length === 1
-                ? `${typingUsers[0].displayName} is typing...`
-                : `${typingUsers.map((t) => t.displayName).slice(0, 2).join(', ')} are typing...`}
+              {typingUsers.filter((t) => !blockedUids.has(t.uid)).length === 1
+                ? `${typingUsers.filter((t) => !blockedUids.has(t.uid))[0].displayName} is typing...`
+                : `${typingUsers
+                    .filter((t) => !blockedUids.has(t.uid))
+                    .map((t) => t.displayName)
+                    .slice(0, 2)
+                    .join(', ')} are typing...`}
             </span>
           </>
         )}

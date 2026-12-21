@@ -4,12 +4,12 @@ A nostalgic yet modern, fully reactive instant messenger inspired by classic Yah
 
 ## Features
 
-- **Post-Quantum End-to-End Encryption (ML-KEM-768 + ECDH P-256 + AES-256-GCM)**: Every message is encrypted client-side on your device before leaving the browser using NIST FIPS 203 **ML-KEM-768** hybrid key encapsulation combined with ECDH P-256 and AES-256-GCM. Private keys never leave your device, with verifiable safety fingerprints and encrypted key backup/restore.
-- **Customizable Sound Effects & Test Controls**: Customize sound presets per action (Incoming Message, Send Message, BUZZ!! Alert, Sign-In Chime, Buddy/Room Actions), adjust master volume, and test each sound or trigger a live **Test BUZZ!!** preview directly from Settings.
-- **Full-Screen BUZZ!! Shake & Toggleable Action Animations**: Whole-screen tremor + flash alert when someone buzzes you (including background DMs), springy message pop-ins, emoticon bounces, status orb ripples, and a dedicated setting to disable all animations cleanly.
-- **Desktop & Mobile Experience**: Multi-tabbed desktop IM workbench with a classic Buddy List dock that automatically adapts into a thumb-friendly mobile messenger (PWA-ready with bottom navigation tabs and an in-app Desktop/Mobile view switcher).
-- **Google Account Registration & Login**: One-click Google Sign-In via Firebase Authentication automatically creates your YaPoo ID (`@handle`) and publishes your device's public PQ key bundle.
-- **Self-Hostable via Docker**: Ships with a multi-stage `Dockerfile` and `docker-compose.yml` so you can run the server on your own Docker host in one command.
+- **Strict Sign-In Gate & Zero Public Directory**: Users cannot access any chats, rooms, friends, or settings until signing in with Google. There is no browsable user directory—friends connect only by exact `@handle` lookup.
+- **Friend Requests with E2EE Code Verification, Mute & Block**: Send friend requests by exact `@handle` (or from a chat room), compare and confirm post-quantum E2EE safety codes during friend acceptance, mute notifications/BUZZ!! from specific users, or block users (enforced both in the UI and in Firestore rules).
+- **Post-Quantum End-to-End Encryption (ML-KEM-768 + ECDH P-256 + AES-256-GCM)**: Every message is encrypted client-side on your device using NIST FIPS 203 **ML-KEM-768** hybrid key encapsulation combined with ECDH P-256 and AES-256-GCM. Private keys never leave your device, with verifiable safety fingerprints and key backup/restore.
+- **Customizable Sound Effects & Custom MP3 Upload**: Upload your own `.mp3` files (up to 5 MB, stored in browser IndexedDB) and assign them—or built-in retro synth presets—to any action, adjust master volume, and test each sound or trigger a live **Test BUZZ!!** preview.
+- **Full-Screen BUZZ!! Shake & Toggleable Action Animations**: Whole-screen tremor + flash alert when someone buzzes you, springy message pop-ins, emoticon bounces, status orb ripples, and a dedicated setting to disable all animations cleanly.
+- **Desktop, Mobile & Self-Hostable Docker**: Multi-tab desktop IM workbench adapting seamlessly into a mobile PWA, packaged with a multi-stage `Dockerfile` and `docker-compose.yml`.
 
 ---
 

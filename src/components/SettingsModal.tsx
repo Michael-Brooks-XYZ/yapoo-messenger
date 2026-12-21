@@ -1,15 +1,20 @@
 import { useRef, useState } from 'react';
 import {
+  Ban,
+  BellOff,
   BellRing,
   Check,
   Copy,
   Download,
   Lock,
+  Music,
   Play,
   RotateCcw,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Upload,
+  UserX,
   Volume2,
   VolumeX,
   X,
@@ -18,51 +23,71 @@ import {
   DEFAULT_SOUND_SETTINGS,
   SOUND_ACTIONS_CATALOG,
   playPresetSound,
+  type CustomMp3Sound,
   type SoundAction,
   type SoundSettings,
 } from '../sounds';
 import { PQ_ALGORITHM, type StoredDeviceIdentity } from '../crypto/pqe2ee';
+import type { BlockEntry, MuteEntry } from '../types';
 
-export type SettingsTab = 'sounds' | 'motion' | 'security';
+export type SettingsTab = 'sounds' | 'motion' | 'security' | 'privacy';
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
   soundSettings: SoundSettings;
+  customMp3s: CustomMp3Sound[];
   animationsEnabled: boolean;
   deviceIdentity: StoredDeviceIdentity | null;
+  mutes: MuteEntry[];
+  blocks: BlockEntry[];
   partnerSecurity?: {
     displayName: string;
     fingerprint: string | null;
+    verified?: boolean;
     algorithm: string;
   } | null;
   onUpdateSoundSettings: (next: SoundSettings) => void;
+  onUploadMp3: (file: File) => Promise<CustomMp3Sound>;
+  onDeleteMp3: (id: string) => Promise<void>;
   onToggleAnimations: (enabled: boolean) => void;
   onTestBuzz: () => void;
   onExportKeyBackup: () => void;
   onImportKeyBackup: (jsonText: string) => Promise<void>;
   onRotateKeys: () => Promise<void>;
+  onUnmuteUser: (targetUid: string) => Promise<void>;
+  onUnblockUser: (targetUid: string) => Promise<void>;
   onClose: () => void;
 }
 
 export function SettingsModal({
   initialTab = 'sounds',
   soundSettings,
+  customMp3s,
   animationsEnabled,
   deviceIdentity,
+  mutes,
+  blocks,
   partnerSecurity,
   onUpdateSoundSettings,
+  onUploadMp3,
+  onDeleteMp3,
   onToggleAnimations,
   onTestBuzz,
   onExportKeyBackup,
   onImportKeyBackup,
   onRotateKeys,
+  onUnmuteUser,
+  onUnblockUser,
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [copiedFp, setCopiedFp] = useState(false);
   const [securityMsg, setSecurityMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [mp3Msg, setMp3Msg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [uploadingMp3, setUploadingMp3] = useState(false);
   const [rotating, setRotating] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const keyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mp3FileInputRef = useRef<HTMLInputElement | null>(null);
 
   const handlePresetChange = (action: SoundAction, presetId: string) => {
     const next: SoundSettings = {
@@ -78,6 +103,29 @@ export function SettingsModal({
     }
   };
 
+  const handleMp3FileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingMp3(true);
+    setMp3Msg(null);
+    try {
+      const saved = await onUploadMp3(file);
+      setMp3Msg({
+        type: 'ok',
+        text: `Uploaded "${saved.name}.mp3"! You can now pick it in any action dropdown below.`,
+      });
+      playPresetSound('incomingMessage', saved.id, soundSettings.volume);
+    } catch (err) {
+      setMp3Msg({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to upload MP3.',
+      });
+    } finally {
+      setUploadingMp3(false);
+      if (mp3FileInputRef.current) mp3FileInputRef.current.value = '';
+    }
+  };
+
   const handleCopyFingerprint = async () => {
     if (!deviceIdentity?.keyFingerprint) return;
     try {
@@ -89,7 +137,7 @@ export function SettingsModal({
     }
   };
 
-  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleKeyFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
@@ -102,7 +150,7 @@ export function SettingsModal({
         text: err instanceof Error ? err.message : 'Failed to import key backup.',
       });
     } finally {
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (keyFileInputRef.current) keyFileInputRef.current.value = '';
     }
   };
 
@@ -153,7 +201,7 @@ export function SettingsModal({
             onClick={() => setTab('sounds')}
             id="settings-tab-sounds"
           >
-            <Volume2 size={14} /> Sounds &amp; Buzz
+            <Volume2 size={14} /> Sounds
           </button>
           <button
             type="button"
@@ -163,7 +211,7 @@ export function SettingsModal({
             onClick={() => setTab('motion')}
             id="settings-tab-motion"
           >
-            <Sparkles size={14} /> Animations
+            <Sparkles size={14} /> Motion
           </button>
           <button
             type="button"
@@ -173,7 +221,17 @@ export function SettingsModal({
             onClick={() => setTab('security')}
             id="settings-tab-security"
           >
-            <ShieldCheck size={14} /> PQ Encryption
+            <ShieldCheck size={14} /> PQ E2EE
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'privacy'}
+            className={`settings-tab-btn ${tab === 'privacy' ? 'active' : ''}`}
+            onClick={() => setTab('privacy')}
+            id="settings-tab-privacy"
+          >
+            <UserX size={14} /> Privacy
           </button>
         </div>
 
@@ -183,7 +241,7 @@ export function SettingsModal({
             <div className="settings-card-row">
               <div>
                 <div className="settings-row-title">Master Sound Effects</div>
-                <div className="settings-row-sub">Enable chimes, action pops, and BUZZ!! audio</div>
+                <div className="settings-row-sub">Enable chimes, custom MP3s, and BUZZ!! audio</div>
               </div>
               <button
                 type="button"
@@ -241,6 +299,89 @@ export function SettingsModal({
               </button>
             </div>
 
+            {/* Custom MP3 Upload Library */}
+            <div className="mp3-upload-card">
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <div>
+                  <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Music size={14} color="var(--brand)" /> Custom MP3 Notification Sounds
+                  </div>
+                  <div className="settings-row-sub">
+                    Upload an MP3 (up to 5 MB) to use for any action below
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="primary-btn"
+                  style={{ padding: '7px 12px', fontSize: '0.78rem' }}
+                  disabled={uploadingMp3}
+                  onClick={() => mp3FileInputRef.current?.click()}
+                  id="upload-mp3-btn"
+                >
+                  <Upload size={13} /> {uploadingMp3 ? 'Uploading...' : 'Upload MP3'}
+                </button>
+                <input
+                  ref={mp3FileInputRef}
+                  type="file"
+                  accept=".mp3,audio/mpeg"
+                  style={{ display: 'none' }}
+                  onChange={handleMp3FileChange}
+                  id="upload-mp3-input"
+                />
+              </div>
+
+              {mp3Msg && (
+                <p
+                  role="status"
+                  style={{
+                    margin: '8px 0 0',
+                    fontSize: '0.78rem',
+                    fontWeight: 600,
+                    color: mp3Msg.type === 'ok' ? 'var(--online)' : 'var(--buzz)',
+                  }}
+                >
+                  {mp3Msg.text}
+                </p>
+              )}
+
+              {customMp3s.length > 0 && (
+                <div className="mp3-list">
+                  {customMp3s.map((clip) => (
+                    <div key={clip.id} className="mp3-chip-row">
+                      <div style={{ minWidth: 0 }}>
+                        <div className="item-title" style={{ fontSize: '0.8rem' }}>
+                          🎵 {clip.name}.mp3
+                        </div>
+                        <div className="item-sub">
+                          {Math.max(1, Math.round(clip.sizeBytes / 1024))} KB
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                        <button
+                          type="button"
+                          className="ghost-btn test-sound-btn"
+                          onClick={() =>
+                            playPresetSound('incomingMessage', clip.id, soundSettings.volume)
+                          }
+                        >
+                          <Play size={11} /> Play
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-btn test-sound-btn"
+                          style={{ color: 'var(--buzz)' }}
+                          onClick={() => onDeleteMp3(clip.id)}
+                          title="Delete custom MP3"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
             {/* Per-Action Sound Customization */}
             <div className="sound-actions-list">
               {SOUND_ACTIONS_CATALOG.map((item) => {
@@ -259,11 +400,22 @@ export function SettingsModal({
                         onChange={(e) => handlePresetChange(item.action, e.target.value)}
                         id={`sound-select-${item.action}`}
                       >
-                        {item.presets.map((preset) => (
-                          <option key={preset.id} value={preset.id}>
-                            {preset.label}
-                          </option>
-                        ))}
+                        <optgroup label="Built-in Sounds">
+                          {item.presets.map((preset) => (
+                            <option key={preset.id} value={preset.id}>
+                              {preset.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        {customMp3s.length > 0 && (
+                          <optgroup label="Uploaded Custom MP3s">
+                            {customMp3s.map((clip) => (
+                              <option key={clip.id} value={clip.id}>
+                                🎵 {clip.name}.mp3
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                       <button
                         type="button"
@@ -371,7 +523,9 @@ export function SettingsModal({
             {deviceIdentity ? (
               <>
                 <div className="fingerprint-box">
-                  <div className="field-label">Your Device Safety Fingerprint (v{deviceIdentity.keyVersion})</div>
+                  <div className="field-label">
+                    Your Device Safety Fingerprint (v{deviceIdentity.keyVersion})
+                  </div>
                   <div className="fingerprint-row">
                     <code className="fingerprint-code">{deviceIdentity.keyFingerprint}</code>
                     <button
@@ -389,11 +543,12 @@ export function SettingsModal({
                 {partnerSecurity && (
                   <div className="fingerprint-box">
                     <div className="field-label">
-                      {partnerSecurity.displayName}&apos;s Safety Fingerprint
+                      {partnerSecurity.displayName}&apos;s Safety Fingerprint{' '}
+                      {partnerSecurity.verified ? '· Verified at Friend Acceptance' : ''}
                     </div>
                     <div className="fingerprint-row">
                       <code className="fingerprint-code">
-                        {partnerSecurity.fingerprint || 'Waiting for buddy to sign in'}
+                        {partnerSecurity.fingerprint || 'Waiting for friend key'}
                       </code>
                     </div>
                   </div>
@@ -411,7 +566,7 @@ export function SettingsModal({
                   <button
                     type="button"
                     className="ghost-btn"
-                    onClick={() => fileInputRef.current?.click()}
+                    onClick={() => keyFileInputRef.current?.click()}
                   >
                     <Upload size={14} /> Import Key Backup
                   </button>
@@ -420,16 +575,15 @@ export function SettingsModal({
                     className="ghost-btn"
                     disabled={rotating}
                     onClick={handleRotate}
-                    title="Generate a fresh ML-KEM-768 + ECDH keypair"
                   >
                     <RotateCcw size={14} /> {rotating ? 'Rotating...' : 'Rotate Keys'}
                   </button>
                   <input
-                    ref={fileInputRef}
+                    ref={keyFileInputRef}
                     type="file"
                     accept="application/json,.json"
                     style={{ display: 'none' }}
-                    onChange={handleFileImport}
+                    onChange={handleKeyFileImport}
                   />
                 </div>
 
@@ -447,11 +601,77 @@ export function SettingsModal({
                   </p>
                 )}
               </>
-            ) : (
-              <div className="empty-group-hint">
-                Sign in with Google to generate your device&apos;s ML-KEM-768 post-quantum keypair.
+            ) : null}
+
+            <div className="modal-actions">
+              <button type="button" className="primary-btn" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* PRIVACY / MUTED & BLOCKED TAB */}
+        {tab === 'privacy' && (
+          <div className="settings-panel">
+            <div className="fingerprint-box">
+              <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <BellOff size={14} color="var(--brand)" /> Muted Users ({mutes.length})
               </div>
-            )}
+              <div className="settings-row-sub" style={{ marginBottom: 8 }}>
+                Muted users will not trigger message chimes, custom MP3s, or BUZZ!! screen shakes.
+              </div>
+              {mutes.length === 0 ? (
+                <div className="empty-group-hint" style={{ paddingLeft: 0 }}>
+                  No muted users.
+                </div>
+              ) : (
+                <div className="directory-list">
+                  {mutes.map((entry) => (
+                    <div key={entry.id} className="directory-row">
+                      <span className="item-title">{entry.targetName}</span>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => onUnmuteUser(entry.targetUid)}
+                      >
+                        Unmute
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="fingerprint-box">
+              <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Ban size={14} color="var(--buzz)" /> Blocked Users ({blocks.length})
+              </div>
+              <div className="settings-row-sub" style={{ marginBottom: 8 }}>
+                Blocked users cannot send you friend requests, view your profile/status, DM you, or
+                appear in your rooms.
+              </div>
+              {blocks.length === 0 ? (
+                <div className="empty-group-hint" style={{ paddingLeft: 0 }}>
+                  No blocked users.
+                </div>
+              ) : (
+                <div className="directory-list">
+                  {blocks.map((entry) => (
+                    <div key={entry.id} className="directory-row">
+                      <span className="item-title">{entry.targetName}</span>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        onClick={() => onUnblockUser(entry.targetUid)}
+                      >
+                        Unblock
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="modal-actions">
               <button type="button" className="primary-btn" onClick={onClose}>

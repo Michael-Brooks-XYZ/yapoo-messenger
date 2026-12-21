@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import {
+  Ban,
+  BellOff,
   BellRing,
+  Check,
   ChevronDown,
   ChevronRight,
-  LogIn,
+  Copy,
   LogOut,
   MessageSquarePlus,
   Pencil,
@@ -14,8 +17,10 @@ import {
   Sparkles,
   Trash2,
   UserPlus,
+  UserX,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import {
   STATUS_META,
@@ -23,6 +28,7 @@ import {
   isProfileOnline,
   type BuddyEntry,
   type Conversation,
+  type FriendRequest,
   type MobileTab,
   type PresenceStatus,
   type UserProfile,
@@ -31,13 +37,16 @@ import { Avatar } from './Avatar';
 import type { SettingsTab } from './SettingsModal';
 
 interface BuddySidebarProps {
-  isAuthenticated: boolean;
   isMobileLayout: boolean;
   mobileTab: MobileTab;
   myProfile: UserProfile | null;
   statusPulse: boolean;
   profilesMap: Map<string, UserProfile>;
   buddies: BuddyEntry[];
+  incomingRequests: FriendRequest[];
+  outgoingRequests: FriendRequest[];
+  mutedUids: Set<string>;
+  blockedUids: Set<string>;
   rooms: Conversation[];
   dms: Conversation[];
   activeConversationId: string | null;
@@ -49,32 +58,32 @@ interface BuddySidebarProps {
   onToggleAnimations: (enabled: boolean) => void;
   onTestBuzz: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
-  onSignIn: () => void;
   onSignOut: () => void;
   onUpdateStatus: (status: PresenceStatus) => void;
   onUpdateStatusMessage: (msg: string) => void;
   onOpenConversation: (conversationId: string) => void;
   onStartDm: (targetProfile: UserProfile) => void;
+  onReviewFriendRequest: (req: FriendRequest) => void;
+  onCancelOutgoingRequest: (req: FriendRequest) => void;
+  onToggleMute: (targetUid: string, targetName: string) => void;
+  onBlockUser: (targetUid: string, targetName: string) => void;
   onRemoveBuddy: (buddyId: string) => void;
-  onOpenAddBuddy: () => void;
+  onOpenSendFriendRequest: () => void;
   onOpenCreateRoom: () => void;
   onOpenEditProfile: () => void;
 }
 
-const PREVIEW_ROOMS = [
-  { id: 'preview-lobby', icon: '💬', name: 'Lobby — General', topic: 'Hang out, say hello, and try a classic BUZZ!!' },
-  { id: 'preview-nostalgia', icon: '📼', name: '90s & 2000s Nostalgia', topic: 'Throwback tunes, retro games, and classic IM vibes' },
-  { id: 'preview-tech', icon: '🐳', name: 'Tech & Self-Hosting Lounge', topic: 'Containers, side projects, and late-night builds' },
-];
-
 export function BuddySidebar({
-  isAuthenticated,
   isMobileLayout,
   mobileTab,
   myProfile,
   statusPulse,
   profilesMap,
   buddies,
+  incomingRequests,
+  outgoingRequests,
+  mutedUids,
+  blockedUids,
   rooms,
   dms,
   activeConversationId,
@@ -86,29 +95,44 @@ export function BuddySidebar({
   onToggleAnimations,
   onTestBuzz,
   onOpenSettings,
-  onSignIn,
   onSignOut,
   onUpdateStatus,
   onUpdateStatusMessage,
   onOpenConversation,
   onStartDm,
+  onReviewFriendRequest,
+  onCancelOutgoingRequest,
+  onToggleMute,
+  onBlockUser,
   onRemoveBuddy,
-  onOpenAddBuddy,
+  onOpenSendFriendRequest,
   onOpenCreateRoom,
   onOpenEditProfile,
 }: BuddySidebarProps) {
   const [search, setSearch] = useState('');
   const [statusDraft, setStatusDraft] = useState<string | null>(null);
+  const [copiedHandle, setCopiedHandle] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
+    requests: true,
     rooms: true,
     dms: true,
     online: true,
     offline: true,
-    directory: false,
   });
 
   const toggleGroup = (key: string) => {
     setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCopyMyHandle = async () => {
+    if (!myProfile?.handle) return;
+    try {
+      await navigator.clipboard.writeText(`@${myProfile.handle}`);
+      setCopiedHandle(true);
+      window.setTimeout(() => setCopiedHandle(false), 1600);
+    } catch {
+      // ignore
+    }
   };
 
   const q = search.trim().toLowerCase();
@@ -118,42 +142,36 @@ export function BuddySidebar({
   );
 
   const enrichedBuddies = buddies
+    .filter((entry) => !blockedUids.has(entry.contactUid))
     .map((entry) => ({
       entry,
       profile: profilesMap.get(entry.contactUid) || null,
     }))
     .filter(({ entry, profile }) => {
-      if (!profile) return false;
       if (!q) return true;
-      const name = (entry.nickname || profile.displayName).toLowerCase();
+      const name = (entry.nickname || profile?.displayName || '').toLowerCase();
       return (
         name.includes(q) ||
-        profile.handle.toLowerCase().includes(q) ||
+        (profile?.handle || '').toLowerCase().includes(q) ||
         entry.group.toLowerCase().includes(q)
       );
     });
 
-  const onlineBuddies = enrichedBuddies.filter(({ profile }) => profile && isProfileOnline(profile));
-  const offlineBuddies = enrichedBuddies.filter(({ profile }) => profile && !isProfileOnline(profile));
-
-  const buddyUids = new Set(buddies.map((b) => b.contactUid));
-  const otherMembers = Array.from(profilesMap.values())
-    .filter((p) => p.uid !== myProfile?.uid && !buddyUids.has(p.uid))
-    .filter(
-      (p) =>
-        !q ||
-        p.displayName.toLowerCase().includes(q) ||
-        p.handle.toLowerCase().includes(q)
-    )
-    .sort((a, b) => Number(isProfileOnline(b)) - Number(isProfileOnline(a)));
+  const onlineBuddies = enrichedBuddies.filter(
+    ({ profile }) => profile && isProfileOnline(profile)
+  );
+  const offlineBuddies = enrichedBuddies.filter(
+    ({ profile }) => !profile || !isProfileOnline(profile)
+  );
 
   const sortedDms = [...dms]
     .filter((dm) => {
-      if (!q) return true;
       const otherUid = dm.participantIds.find((id) => id !== myProfile?.uid);
+      if (otherUid && blockedUids.has(otherUid)) return false;
+      if (!q) return true;
       const other = otherUid ? profilesMap.get(otherUid) : null;
       const label = (other?.displayName || dm.name).toLowerCase();
-      return label.includes(q) || dm.lastMessageText.toLowerCase().includes(q);
+      return label.includes(q);
     })
     .sort((a, b) => (b.lastMessageAt?.toMillis() || 0) - (a.lastMessageAt?.toMillis() || 0));
 
@@ -170,87 +188,82 @@ export function BuddySidebar({
   if (isMobileLayout && mobileTab === 'profile') {
     return (
       <aside className="mobile-profile-pane" aria-label="My Profile & Settings">
-        <div className="mobile-card">
-          {isAuthenticated && myProfile ? (
-            <>
-              <div className="profile-row">
-                <Avatar
-                  name={myProfile.displayName}
-                  photoURL={myProfile.photoURL}
-                  status={myProfile.status}
-                  showStatus
-                  pulseStatus={statusPulse}
-                />
-                <div className="profile-meta">
-                  <div className="profile-name">{myProfile.displayName}</div>
-                  <div className="profile-handle">@{myProfile.handle}</div>
+        {myProfile && (
+          <div className="mobile-card">
+            <div className="profile-row">
+              <Avatar
+                name={myProfile.displayName}
+                photoURL={myProfile.photoURL}
+                status={myProfile.status}
+                showStatus
+                pulseStatus={statusPulse}
+              />
+              <div className="profile-meta">
+                <div className="profile-name">{myProfile.displayName}</div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className="profile-handle">@{myProfile.handle}</span>
+                  <button
+                    type="button"
+                    className="group-add-btn"
+                    onClick={handleCopyMyHandle}
+                    title="Copy your YaPoo ID"
+                  >
+                    {copiedHandle ? <Check size={11} /> : <Copy size={11} />}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="ghost-btn"
-                  onClick={onOpenEditProfile}
-                  id="mobile-edit-profile-btn"
-                >
-                  <Pencil size={14} /> Edit
-                </button>
               </div>
-              <div className="field-group" style={{ marginTop: 14 }}>
-                <label className="field-label" htmlFor="mobile-status-select">
-                  Presence Status
-                </label>
-                <select
-                  id="mobile-status-select"
-                  className="field-input"
-                  value={myProfile.status}
-                  onChange={(e) => onUpdateStatus(e.target.value as PresenceStatus)}
-                >
-                  {(Object.keys(STATUS_META) as PresenceStatus[]).map((key) => (
-                    <option key={key} value={key}>
-                      {STATUS_META[key].label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field-group" style={{ marginBottom: 0 }}>
-                <label className="field-label" htmlFor="mobile-status-msg">
-                  Personal Status Message
-                </label>
-                <input
-                  id="mobile-status-msg"
-                  className="field-input"
-                  maxLength={140}
-                  placeholder="Listening to 2000s hits..."
-                  value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
-                  onChange={(e) => setStatusDraft(e.target.value)}
-                  onBlur={commitStatusMessage}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                />
-              </div>
-            </>
-          ) : (
-            <div style={{ textAlign: 'center', padding: '12px 4px' }}>
-              <img src="/icon-192.png" alt="YaPoo Messenger" className="welcome-logo" style={{ width: 60, height: 60 }} />
-              <h2 style={{ margin: '0 0 6px', fontSize: '1.05rem' }}>Sign in to YaPoo Messenger</h2>
-              <p style={{ margin: '0 0 14px', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                Use your Google account to create your YaPoo ID, save buddies, and chat with post-quantum E2EE.
-              </p>
-              <button type="button" className="primary-btn" onClick={onSignIn} id="mobile-signin-btn">
-                <LogIn size={16} /> Sign in with Google
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={onOpenEditProfile}
+                id="mobile-edit-profile-btn"
+              >
+                <Pencil size={14} /> Edit
               </button>
             </div>
-          )}
-        </div>
+            <div className="field-group" style={{ marginTop: 14 }}>
+              <label className="field-label" htmlFor="mobile-status-select">
+                Presence Status
+              </label>
+              <select
+                id="mobile-status-select"
+                className="field-input"
+                value={myProfile.status}
+                onChange={(e) => onUpdateStatus(e.target.value as PresenceStatus)}
+              >
+                {(Object.keys(STATUS_META) as PresenceStatus[]).map((key) => (
+                  <option key={key} value={key}>
+                    {STATUS_META[key].label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="field-group" style={{ marginBottom: 0 }}>
+              <label className="field-label" htmlFor="mobile-status-msg">
+                Personal Status Message
+              </label>
+              <input
+                id="mobile-status-msg"
+                className="field-input"
+                maxLength={140}
+                placeholder="Listening to 2000s hits..."
+                value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
+                onChange={(e) => setStatusDraft(e.target.value)}
+                onBlur={commitStatusMessage}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') e.currentTarget.blur();
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="mobile-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div>
-              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Sound Effects</div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Sounds &amp; Custom MP3s</div>
               <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
-                Customize chimes &amp; test BUZZ!!
+                Upload MP3s &amp; customize action sounds
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -264,7 +277,7 @@ export function BuddySidebar({
                 onClick={() => onOpenSettings('sounds')}
                 id="mobile-customize-sounds-btn"
               >
-                <SlidersHorizontal size={14} /> Customize
+                <SlidersHorizontal size={14} /> Edit
               </button>
             </div>
           </div>
@@ -300,22 +313,30 @@ export function BuddySidebar({
               type="button"
               className="ghost-btn"
               style={{ flex: 1, justifyContent: 'center' }}
-              onClick={() => onOpenSettings('security')}
+              onClick={() => onOpenSettings('privacy')}
             >
-              <ShieldCheck size={14} /> {myKeyFingerprint ? `PQ: ${myKeyFingerprint.slice(0, 9)}` : 'PQ Security'}
+              <UserX size={14} /> Muted / Blocked
             </button>
           </div>
 
-          {isAuthenticated && (
-            <button
-              type="button"
-              className="ghost-btn"
-              onClick={onSignOut}
-              style={{ justifyContent: 'center', color: 'var(--buzz)', borderColor: '#fecaca' }}
-            >
-              <LogOut size={15} /> Sign Out
-            </button>
-          )}
+          <button
+            type="button"
+            className="ghost-btn"
+            style={{ justifyContent: 'center' }}
+            onClick={() => onOpenSettings('security')}
+          >
+            <ShieldCheck size={14} />{' '}
+            {myKeyFingerprint ? `PQ Code: ${myKeyFingerprint}` : 'Post-Quantum Security'}
+          </button>
+
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={onSignOut}
+            style={{ justifyContent: 'center', color: 'var(--buzz)', borderColor: '#fecaca' }}
+          >
+            <LogOut size={15} /> Sign Out
+          </button>
         </div>
       </aside>
     );
@@ -324,96 +345,189 @@ export function BuddySidebar({
   const showRoomsSection = !isMobileLayout || mobileTab === 'rooms';
   const showDmsSection = !isMobileLayout || mobileTab === 'chats';
   const showBuddiesSection = !isMobileLayout || mobileTab === 'buddies';
+  const totalRequests = incomingRequests.length + outgoingRequests.length;
+
+  const renderBuddyRow = (
+    entry: BuddyEntry,
+    profile: UserProfile | null,
+    isOnline: boolean
+  ) => {
+    const label = entry.nickname || profile?.displayName || 'Friend';
+    const isMuted = mutedUids.has(entry.contactUid);
+    const fallbackProfile: UserProfile = profile || {
+      uid: entry.contactUid,
+      displayName: label,
+      handle: 'friend',
+      photoURL: '',
+      status: 'offline',
+      statusMessage: '',
+      lastSeenAt: null,
+      createdAt: null,
+    };
+    return (
+      <div
+        key={entry.id}
+        className="list-item"
+        style={{ paddingRight: 6, opacity: isOnline ? 1 : 0.8 }}
+      >
+        <button
+          type="button"
+          onClick={() => onStartDm(fallbackProfile)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            flex: 1,
+            minWidth: 0,
+            border: 'none',
+            background: 'transparent',
+            textAlign: 'left',
+            padding: 0,
+          }}
+        >
+          <Avatar
+            name={label}
+            photoURL={profile?.photoURL}
+            status={isOnline && profile ? profile.status : 'offline'}
+            showStatus
+            size="sm"
+          />
+          <div className="item-body">
+            <div className="item-top">
+              <span
+                className="item-title"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <span>{label}</span>
+                {entry.verifiedE2ee && (
+                  <span title="E2EE codes verified at friend acceptance">
+                    <ShieldCheck size={12} color="var(--secure)" />
+                  </span>
+                )}
+                {isMuted && (
+                  <span title="Notifications muted">
+                    <BellOff size={11} color="var(--text-muted)" />
+                  </span>
+                )}
+              </span>
+              <span className="item-time">{entry.group}</span>
+            </div>
+            <div className="item-sub">
+              {isOnline && profile
+                ? profile.statusMessage || STATUS_META[profile.status].label
+                : 'Offline'}
+            </div>
+          </div>
+        </button>
+
+        <div className="row-quick-actions">
+          <button
+            type="button"
+            className="row-mini-btn"
+            title={isMuted ? 'Unmute notifications' : 'Mute notifications'}
+            onClick={() => onToggleMute(entry.contactUid, label)}
+          >
+            <BellOff size={12} color={isMuted ? 'var(--brand)' : undefined} />
+          </button>
+          <button
+            type="button"
+            className="row-mini-btn danger"
+            title="Block user"
+            onClick={() => onBlockUser(entry.contactUid, label)}
+          >
+            <Ban size={12} />
+          </button>
+          <button
+            type="button"
+            className="row-mini-btn danger"
+            title="Remove friend"
+            onClick={() => onRemoveBuddy(entry.id)}
+          >
+            <Trash2 size={12} />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <aside className="sidebar" aria-label="Buddy List and Chat Rooms">
-      {!isMobileLayout && (
+    <aside className="sidebar" aria-label="Friends and Chat Rooms">
+      {!isMobileLayout && myProfile && (
         <div className="profile-card">
-          {isAuthenticated && myProfile ? (
-            <>
-              <div className="profile-row">
-                <Avatar
-                  name={myProfile.displayName}
-                  photoURL={myProfile.photoURL}
-                  status={myProfile.status}
-                  showStatus
-                  pulseStatus={statusPulse}
-                />
-                <div className="profile-meta">
-                  <div className="profile-name-row">
-                    <span className="profile-name">{myProfile.displayName}</span>
-                    <button
-                      type="button"
-                      className="group-add-btn"
-                      onClick={onOpenEditProfile}
-                      title="Edit profile and YaPoo ID"
-                      id="desktop-edit-profile-btn"
-                    >
-                      <Pencil size={12} />
-                    </button>
-                  </div>
-                  <div className="profile-handle">@{myProfile.handle}</div>
-                </div>
-              </div>
-              <div className="status-controls">
-                <select
-                  aria-label="Presence status"
-                  className="status-select"
-                  value={myProfile.status}
-                  onChange={(e) => onUpdateStatus(e.target.value as PresenceStatus)}
-                  id="desktop-status-select"
+          <div className="profile-row">
+            <Avatar
+              name={myProfile.displayName}
+              photoURL={myProfile.photoURL}
+              status={myProfile.status}
+              showStatus
+              pulseStatus={statusPulse}
+            />
+            <div className="profile-meta">
+              <div className="profile-name-row">
+                <span className="profile-name">{myProfile.displayName}</span>
+                <button
+                  type="button"
+                  className="group-add-btn"
+                  onClick={onOpenEditProfile}
+                  title="Edit profile and YaPoo ID"
+                  id="desktop-edit-profile-btn"
                 >
-                  {(Object.keys(STATUS_META) as PresenceStatus[]).map((key) => (
-                    <option key={key} value={key}>
-                      {STATUS_META[key].label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  aria-label="Personal status message"
-                  className="status-msg-input"
-                  maxLength={140}
-                  placeholder="Set status message..."
-                  value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
-                  onChange={(e) => setStatusDraft(e.target.value)}
-                  onBlur={commitStatusMessage}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                    }
-                  }}
-                />
+                  <Pencil size={12} />
+                </button>
               </div>
-            </>
-          ) : (
-            <div className="profile-row" style={{ justifyContent: 'space-between' }}>
-              <div>
-                <div className="profile-name">Welcome, Guest</div>
-                <div className="item-sub">Sign in with Google to chat</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                <span className="profile-handle">@{myProfile.handle}</span>
+                <button
+                  type="button"
+                  className="group-add-btn"
+                  onClick={handleCopyMyHandle}
+                  title="Copy your private @handle to share with friends"
+                  style={{ padding: '1px 4px' }}
+                >
+                  {copiedHandle ? <Check size={11} /> : <Copy size={11} />}
+                </button>
               </div>
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={onSignIn}
-                style={{ padding: '7px 12px', fontSize: '0.78rem' }}
-                id="sidebar-signin-btn"
-              >
-                <LogIn size={14} /> Sign In
-              </button>
             </div>
-          )}
+          </div>
+          <div className="status-controls">
+            <select
+              aria-label="Presence status"
+              className="status-select"
+              value={myProfile.status}
+              onChange={(e) => onUpdateStatus(e.target.value as PresenceStatus)}
+              id="desktop-status-select"
+            >
+              {(Object.keys(STATUS_META) as PresenceStatus[]).map((key) => (
+                <option key={key} value={key}>
+                  {STATUS_META[key].label}
+                </option>
+              ))}
+            </select>
+            <input
+              aria-label="Personal status message"
+              className="status-msg-input"
+              maxLength={140}
+              placeholder="Set status message..."
+              value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
+              onChange={(e) => setStatusDraft(e.target.value)}
+              onBlur={commitStatusMessage}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') e.currentTarget.blur();
+              }}
+            />
+          </div>
         </div>
       )}
 
       <div className="sidebar-search-row">
-        <label className="search-box" aria-label="Filter buddies and rooms">
+        <label className="search-box" aria-label="Filter your friends and rooms">
           <Search size={14} color="var(--text-muted)" />
           <input
             type="text"
             placeholder={
               isMobileLayout && mobileTab === 'rooms'
-                ? 'Search chat rooms...'
-                : 'Search buddies & chats...'
+                ? 'Filter chat rooms...'
+                : 'Filter your friends & chats...'
             }
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -423,8 +537,8 @@ export function BuddySidebar({
         <button
           type="button"
           className="icon-action-btn"
-          title="Add Buddy"
-          onClick={onOpenAddBuddy}
+          title="Send Friend Request by @handle"
+          onClick={onOpenSendFriendRequest}
           id="open-add-buddy-btn"
         >
           <UserPlus size={16} />
@@ -441,7 +555,79 @@ export function BuddySidebar({
       </div>
 
       <div className="sidebar-scroll">
-        {/* Direct Messages / Recent Chats */}
+        {/* Pending Friend Requests (Incoming & Outgoing) */}
+        {showBuddiesSection && totalRequests > 0 && (
+          <div className="group-block">
+            <button
+              type="button"
+              className="group-header"
+              onClick={() => toggleGroup('requests')}
+            >
+              <span className="group-header-left">
+                {openGroups.requests ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                <span>Friend Requests</span>
+                <span
+                  className="group-count"
+                  style={
+                    incomingRequests.length > 0
+                      ? { background: 'var(--brand)', color: '#fff' }
+                      : undefined
+                  }
+                >
+                  {totalRequests}
+                </span>
+              </span>
+            </button>
+            {openGroups.requests && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '2px 4px' }}>
+                {incomingRequests.map((req) => (
+                  <div key={req.id} className="friend-req-card">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
+                      <Avatar name={req.fromDisplayName} photoURL={req.fromPhotoURL} size="sm" />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div className="item-title">{req.fromDisplayName}</div>
+                        <div className="item-sub">@{req.fromHandle} wants to connect</div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      style={{ width: '100%', padding: '6px 10px', fontSize: '0.76rem', marginTop: 7 }}
+                      onClick={() => onReviewFriendRequest(req)}
+                      id={`review-request-${req.fromUid}`}
+                    >
+                      <ShieldCheck size={13} /> Verify Codes &amp; Respond
+                    </button>
+                  </div>
+                ))}
+
+                {outgoingRequests.map((req) => (
+                  <div key={req.id} className="friend-req-card outgoing">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <div style={{ minWidth: 0 }}>
+                        <div className="item-title" style={{ fontSize: '0.78rem' }}>
+                          Pending Request Sent
+                        </div>
+                        <div className="item-sub">Waiting for them to confirm E2EE codes</div>
+                      </div>
+                      <button
+                        type="button"
+                        className="ghost-btn"
+                        style={{ padding: '4px 8px', fontSize: '0.72rem' }}
+                        onClick={() => onCancelOutgoingRequest(req)}
+                        title="Cancel outgoing request"
+                      >
+                        <X size={12} /> Cancel
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Direct Messages */}
         {showDmsSection && (
           <div className="group-block">
             <button
@@ -457,13 +643,9 @@ export function BuddySidebar({
             </button>
             {openGroups.dms && (
               <div>
-                {!isAuthenticated ? (
+                {sortedDms.length === 0 ? (
                   <div className="empty-group-hint">
-                    Sign in with Google to start post-quantum encrypted 1-on-1 conversations.
-                  </div>
-                ) : sortedDms.length === 0 ? (
-                  <div className="empty-group-hint">
-                    No direct messages yet. Pick a buddy or member to say hi!
+                    No direct messages yet. Add a friend by @handle to start a verified 1-on-1 chat.
                   </div>
                 ) : (
                   sortedDms.map((dm) => {
@@ -472,6 +654,7 @@ export function BuddySidebar({
                     const displayName = other?.displayName || dm.name || 'Direct Chat';
                     const online = other ? isProfileOnline(other) : false;
                     const unread = unreadCounts[dm.id] || 0;
+                    const isMuted = otherUid ? mutedUids.has(otherUid) : false;
                     return (
                       <button
                         key={dm.id}
@@ -488,7 +671,10 @@ export function BuddySidebar({
                         />
                         <div className="item-body">
                           <div className="item-top">
-                            <span className="item-title">{displayName}</span>
+                            <span className="item-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <span>{displayName}</span>
+                              {isMuted && <BellOff size={11} color="var(--text-muted)" />}
+                            </span>
                             <span className="item-time">{formatShortTime(dm.lastMessageAt)}</span>
                           </div>
                           <div className="item-sub">
@@ -505,7 +691,7 @@ export function BuddySidebar({
           </div>
         )}
 
-        {/* Public Chat Rooms */}
+        {/* Chat Rooms */}
         {showRoomsSection && (
           <div className="group-block">
             <div className="group-header">
@@ -517,9 +703,7 @@ export function BuddySidebar({
               >
                 {openGroups.rooms ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                 <span>Chat Rooms</span>
-                <span className="group-count">
-                  {isAuthenticated ? filteredRooms.length : PREVIEW_ROOMS.length}
-                </span>
+                <span className="group-count">{filteredRooms.length}</span>
               </button>
               <button type="button" className="group-add-btn" onClick={onOpenCreateRoom}>
                 <Plus size={12} /> New
@@ -527,26 +711,7 @@ export function BuddySidebar({
             </div>
             {openGroups.rooms && (
               <div>
-                {!isAuthenticated ? (
-                  PREVIEW_ROOMS.map((room) => (
-                    <button
-                      key={room.id}
-                      type="button"
-                      className="list-item"
-                      onClick={onSignIn}
-                    >
-                      <span className="room-badge" aria-hidden="true">
-                        {room.icon}
-                      </span>
-                      <div className="item-body">
-                        <div className="item-top">
-                          <span className="item-title">{room.name}</span>
-                        </div>
-                        <div className="item-sub">{room.topic}</div>
-                      </div>
-                    </button>
-                  ))
-                ) : filteredRooms.length === 0 ? (
+                {filteredRooms.length === 0 ? (
                   <div className="empty-group-hint">No matching rooms. Create one!</div>
                 ) : (
                   filteredRooms.map((room) => {
@@ -573,7 +738,7 @@ export function BuddySidebar({
                           <div className="item-sub">
                             {room.lastMessageText
                               ? `${room.lastMessageSender}: ${room.lastMessageText}`
-                              : room.topic || 'Public encrypted room'}
+                              : room.topic || 'Encrypted chat room'}
                           </div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}
@@ -586,7 +751,7 @@ export function BuddySidebar({
           </div>
         )}
 
-        {/* Buddies Online & Offline */}
+        {/* Accepted Friends Only (No Public User Directory) */}
         {showBuddiesSection && (
           <>
             <div className="group-block">
@@ -598,10 +763,10 @@ export function BuddySidebar({
                   onClick={() => toggleGroup('online')}
                 >
                   {openGroups.online ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                  <span>Online Buddies</span>
+                  <span>Online Friends</span>
                   <span className="group-count">{onlineBuddies.length}</span>
                 </button>
-                <button type="button" className="group-add-btn" onClick={onOpenAddBuddy}>
+                <button type="button" className="group-add-btn" onClick={onOpenSendFriendRequest}>
                   <Plus size={12} /> Add
                 </button>
               </div>
@@ -609,61 +774,11 @@ export function BuddySidebar({
                 <div>
                   {onlineBuddies.length === 0 ? (
                     <div className="empty-group-hint">
-                      {isAuthenticated
-                        ? 'No buddies online right now. Add members from the directory!'
-                        : 'Sign in with Google to build your classic Buddy List.'}
+                      No friends online right now. Share your @{myProfile?.handle} or click + Add
+                      with a friend&apos;s exact @handle.
                     </div>
                   ) : (
-                    onlineBuddies.map(({ entry, profile }) => {
-                      if (!profile) return null;
-                      return (
-                        <div key={entry.id} className="list-item" style={{ paddingRight: 6 }}>
-                          <button
-                            type="button"
-                            onClick={() => onStartDm(profile)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 10,
-                              flex: 1,
-                              minWidth: 0,
-                              border: 'none',
-                              background: 'transparent',
-                              textAlign: 'left',
-                              padding: 0,
-                            }}
-                          >
-                            <Avatar
-                              name={entry.nickname || profile.displayName}
-                              photoURL={profile.photoURL}
-                              status={profile.status}
-                              showStatus
-                              size="sm"
-                            />
-                            <div className="item-body">
-                              <div className="item-top">
-                                <span className="item-title">
-                                  {entry.nickname || profile.displayName}
-                                </span>
-                                <span className="item-time">{entry.group}</span>
-                              </div>
-                              <div className="item-sub">
-                                {profile.statusMessage || STATUS_META[profile.status].label}
-                              </div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            className="msg-delete-btn"
-                            style={{ opacity: 0.65 }}
-                            title="Remove buddy"
-                            onClick={() => onRemoveBuddy(entry.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      );
-                    })
+                    onlineBuddies.map(({ entry, profile }) => renderBuddyRow(entry, profile, true))
                   )}
                 </div>
               )}
@@ -678,108 +793,15 @@ export function BuddySidebar({
                 >
                   <span className="group-header-left">
                     {openGroups.offline ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    Offline Buddies
+                    Offline Friends
                     <span className="group-count">{offlineBuddies.length}</span>
                   </span>
                 </button>
                 {openGroups.offline && (
                   <div>
-                    {offlineBuddies.map(({ entry, profile }) => {
-                      if (!profile) return null;
-                      return (
-                        <div key={entry.id} className="list-item" style={{ paddingRight: 6, opacity: 0.78 }}>
-                          <button
-                            type="button"
-                            onClick={() => onStartDm(profile)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: 10,
-                              flex: 1,
-                              minWidth: 0,
-                              border: 'none',
-                              background: 'transparent',
-                              textAlign: 'left',
-                              padding: 0,
-                            }}
-                          >
-                            <Avatar
-                              name={entry.nickname || profile.displayName}
-                              photoURL={profile.photoURL}
-                              status="offline"
-                              showStatus
-                              size="sm"
-                            />
-                            <div className="item-body">
-                              <div className="item-top">
-                                <span className="item-title">
-                                  {entry.nickname || profile.displayName}
-                                </span>
-                                <span className="item-time">{entry.group}</span>
-                              </div>
-                              <div className="item-sub">Offline</div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            className="msg-delete-btn"
-                            style={{ opacity: 0.6 }}
-                            title="Remove buddy"
-                            onClick={() => onRemoveBuddy(entry.id)}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* YaPoo Directory */}
-            {isAuthenticated && otherMembers.length > 0 && (
-              <div className="group-block">
-                <button
-                  type="button"
-                  className="group-header"
-                  onClick={() => toggleGroup('directory')}
-                >
-                  <span className="group-header-left">
-                    {openGroups.directory ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    YaPoo Directory
-                    <span className="group-count">{otherMembers.length}</span>
-                  </span>
-                </button>
-                {openGroups.directory && (
-                  <div>
-                    {otherMembers.map((member) => {
-                      const online = isProfileOnline(member);
-                      return (
-                        <button
-                          key={member.uid}
-                          type="button"
-                          className="list-item"
-                          onClick={() => onStartDm(member)}
-                        >
-                          <Avatar
-                            name={member.displayName}
-                            photoURL={member.photoURL}
-                            status={online ? member.status : 'offline'}
-                            showStatus
-                            size="sm"
-                          />
-                          <div className="item-body">
-                            <div className="item-top">
-                              <span className="item-title">{member.displayName}</span>
-                            </div>
-                            <div className="item-sub">
-                              @{member.handle} · {online ? STATUS_META[member.status].shortLabel : 'Offline'}
-                            </div>
-                          </div>
-                        </button>
-                      );
-                    })}
+                    {offlineBuddies.map(({ entry, profile }) =>
+                      renderBuddyRow(entry, profile, false)
+                    )}
                   </div>
                 )}
               </div>

@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { MessageCircle, UserPlus, X } from 'lucide-react';
-import { STATUS_META, isProfileOnline, type UserProfile } from '../types';
-import { Avatar } from './Avatar';
+import { Check, Copy, Send, ShieldCheck, X } from 'lucide-react';
+import type { UserProfile } from '../types';
 
 const ROOM_ICONS = ['💬', '🎮', '🎵', '☕', '🐳', '🌟', '📼', '📣', '⚡', '🎉'];
 const BUDDY_GROUPS = ['Friends', 'Family', 'Work', 'Gaming'];
@@ -33,7 +32,7 @@ export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
     <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Create Chat Room">
       <div className="modal-card">
         <div className="modal-header">
-          <h3 className="modal-title">Create Public Chat Room</h3>
+          <h3 className="modal-title">Create Chat Room</h3>
           <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
@@ -95,78 +94,113 @@ export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
   );
 }
 
-interface AddBuddyModalProps {
-  myUid: string;
-  existingBuddyUids: Set<string>;
-  allProfiles: UserProfile[];
+interface SendFriendRequestModalProps {
+  myHandle: string;
+  myFingerprint: string | null;
   onClose: () => void;
-  onAddBuddy: (profile: UserProfile, group: string, nickname: string) => Promise<void>;
-  onStartDm: (profile: UserProfile) => void;
+  onSendRequest: (
+    exactHandle: string,
+    group: string,
+    note: string
+  ) => Promise<{ ok: boolean; message: string }>;
 }
 
-export function AddBuddyModal({
-  myUid,
-  existingBuddyUids,
-  allProfiles,
+export function SendFriendRequestModal({
+  myHandle,
+  myFingerprint,
   onClose,
-  onAddBuddy,
-  onStartDm,
-}: AddBuddyModalProps) {
-  const [queryText, setQueryText] = useState('');
+  onSendRequest,
+}: SendFriendRequestModalProps) {
+  const [handleInput, setHandleInput] = useState('');
   const [group, setGroup] = useState('Friends');
-  const [nickname, setNickname] = useState('');
-  const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
+  const [copiedMine, setCopiedMine] = useState(false);
 
-  const q = queryText.trim().toLowerCase();
-  const candidates = allProfiles
-    .filter((p) => p.uid !== myUid)
-    .filter(
-      (p) =>
-        !q ||
-        p.displayName.toLowerCase().includes(q) ||
-        p.handle.toLowerCase().includes(q)
-    );
-
-  const handleAdd = async (profile: UserProfile) => {
-    setBusyUid(profile.uid);
+  const handleCopyMine = async () => {
     try {
-      await onAddBuddy(profile, group, nickname.trim());
-      setNickname('');
+      await navigator.clipboard.writeText(`@${myHandle}`);
+      setCopiedMine(true);
+      window.setTimeout(() => setCopiedMine(false), 1800);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = handleInput.trim().replace(/^@+/, '').toLowerCase();
+    if (!clean || busy) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const result = await onSendRequest(clean, group, note.trim());
+      setFeedback(result);
+      if (result.ok) {
+        setHandleInput('');
+        setNote('');
+      }
     } finally {
-      setBusyUid(null);
+      setBusy(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Add Buddy">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Send Friend Request">
       <div className="modal-card">
         <div className="modal-header">
-          <h3 className="modal-title">Add a Buddy</h3>
+          <h3 className="modal-title">Send a Friend Request</h3>
           <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
 
-        <div className="field-group">
-          <label className="field-label" htmlFor="buddy-search-input">
-            Find by Name or YaPoo ID (@handle)
-          </label>
-          <input
-            id="buddy-search-input"
-            className="field-input"
-            placeholder="Search YaPoo members..."
-            value={queryText}
-            onChange={(e) => setQueryText(e.target.value)}
-          />
+        <div className="fingerprint-box" style={{ marginBottom: 14 }}>
+          <div className="field-label">Private by Design — No Public User Directory</div>
+          <p className="settings-row-sub" style={{ margin: '4px 0 8px', lineHeight: 1.45 }}>
+            Users cannot browse or search a member directory. Enter your friend&apos;s exact YaPoo ID
+            to send a request—you&apos;ll both verify E2EE codes when they accept.
+          </p>
+          <div className="fingerprint-row">
+            <span style={{ fontSize: '0.8rem' }}>
+              Your YaPoo ID: <code className="fingerprint-code" style={{ fontSize: '0.84rem' }}>@{myHandle}</code>
+            </span>
+            <button type="button" className="ghost-btn" onClick={handleCopyMine}>
+              {copiedMine ? <Check size={13} /> : <Copy size={13} />}
+              {copiedMine ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          {myFingerprint && (
+            <div style={{ marginTop: 6, fontSize: '0.73rem', color: 'var(--secure)', display: 'flex', alignItems: 'center', gap: 5 }}>
+              <ShieldCheck size={12} />
+              <span>Your E2EE code: <code>{myFingerprint}</code></span>
+            </div>
+          )}
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <form onSubmit={handleSubmit}>
           <div className="field-group">
-            <label className="field-label" htmlFor="buddy-group-select">
-              Buddy Group
+            <label className="field-label" htmlFor="friend-handle-input">
+              Friend&apos;s Exact YaPoo ID (@handle)
+            </label>
+            <input
+              id="friend-handle-input"
+              className="field-input"
+              maxLength={33}
+              required
+              placeholder="e.g. alex_99"
+              value={handleInput}
+              onChange={(e) => setHandleInput(e.target.value)}
+            />
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor="friend-group-select">
+              Buddy Group (once accepted)
             </label>
             <select
-              id="buddy-group-select"
+              id="friend-group-select"
               className="field-input"
               value={group}
               onChange={(e) => setGroup(e.target.value)}
@@ -178,81 +212,49 @@ export function AddBuddyModal({
               ))}
             </select>
           </div>
+
           <div className="field-group">
-            <label className="field-label" htmlFor="buddy-nick-input">
-              Optional Nickname
+            <label className="field-label" htmlFor="friend-note-input">
+              Optional Introduction Note
             </label>
             <input
-              id="buddy-nick-input"
+              id="friend-note-input"
               className="field-input"
-              maxLength={60}
-              placeholder="Alias"
-              value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
+              maxLength={140}
+              placeholder="Hey, it's me! Let's verify codes and chat."
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
             />
           </div>
-        </div>
 
-        <div className="directory-list">
-          {candidates.length === 0 ? (
-            <div className="empty-group-hint" style={{ textAlign: 'center', padding: '18px 8px' }}>
-              No other YaPoo members found yet. Share the app URL with friends so they can sign in with Google and appear here!
-            </div>
-          ) : (
-            candidates.map((member) => {
-              const alreadyAdded = existingBuddyUids.has(member.uid);
-              const online = isProfileOnline(member);
-              return (
-                <div key={member.uid} className="directory-row">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
-                    <Avatar
-                      name={member.displayName}
-                      photoURL={member.photoURL}
-                      status={online ? member.status : 'offline'}
-                      showStatus
-                      size="sm"
-                    />
-                    <div style={{ minWidth: 0 }}>
-                      <div className="item-title">{member.displayName}</div>
-                      <div className="item-sub">
-                        @{member.handle} · {online ? STATUS_META[member.status].shortLabel : 'Offline'}
-                      </div>
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      className="ghost-btn"
-                      onClick={() => {
-                        onStartDm(member);
-                        onClose();
-                      }}
-                      title="Send Direct Message"
-                    >
-                      <MessageCircle size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="primary-btn"
-                      style={{ padding: '6px 10px', fontSize: '0.76rem' }}
-                      disabled={alreadyAdded || busyUid === member.uid}
-                      onClick={() => handleAdd(member)}
-                    >
-                      <UserPlus size={13} />
-                      {alreadyAdded ? 'Added' : busyUid === member.uid ? '...' : 'Add'}
-                    </button>
-                  </div>
-                </div>
-              );
-            })
+          {feedback && (
+            <p
+              role="status"
+              style={{
+                margin: '4px 0 8px',
+                fontSize: '0.8rem',
+                fontWeight: 600,
+                color: feedback.ok ? 'var(--online)' : 'var(--buzz)',
+              }}
+            >
+              {feedback.message}
+            </p>
           )}
-        </div>
 
-        <div className="modal-actions">
-          <button type="button" className="ghost-btn" onClick={onClose}>
-            Done
-          </button>
-        </div>
+          <div className="modal-actions">
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              Close
+            </button>
+            <button
+              type="submit"
+              className="primary-btn"
+              disabled={!handleInput.trim() || busy}
+              id="submit-friend-request-btn"
+            >
+              <Send size={14} /> {busy ? 'Sending...' : 'Send Request'}
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );
@@ -288,6 +290,8 @@ export function EditProfileModal({ profile, onClose, onSave }: EditProfileModalP
     try {
       await onSave(cleanName.slice(0, 60), cleanHandle, statusMessage.trim().slice(0, 140));
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save profile.');
     } finally {
       setBusy(false);
     }
@@ -318,7 +322,7 @@ export function EditProfileModal({ profile, onClose, onSave }: EditProfileModalP
           </div>
           <div className="field-group">
             <label className="field-label" htmlFor="edit-handle">
-              YaPoo ID (@handle)
+              YaPoo ID (@handle) — share this privately so friends can add you
             </label>
             <input
               id="edit-handle"

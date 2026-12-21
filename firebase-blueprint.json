@@ -2,412 +2,181 @@
   "entities": {
     "UserProfile": {
       "title": "User Profile",
-      "description": "Public directory profile and presence state for a YaPoo Messenger member.",
+      "description": "Private profile and presence state readable only by self, accepted friends, or pending friend request counterparts (never listable).",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Firebase Authentication UID matching the document ID.",
-          "maxLength": 128
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Member display name shown in buddy lists and chat messages.",
-          "maxLength": 60
-        },
-        "handle": {
-          "type": "string",
-          "description": "Lowercase YaPoo ID handle used for searching and adding buddies.",
-          "maxLength": 32,
-          "pattern": "^[a-z0-9._-]+$"
-        },
-        "photoURL": {
-          "type": "string",
-          "description": "Optional avatar image URL from Google account.",
-          "maxLength": 500
-        },
-        "status": {
-          "type": "string",
-          "description": "Classic messenger presence state: available, busy, brb, stepped_out, invisible, offline.",
-          "maxLength": 20
-        },
-        "statusMessage": {
-          "type": "string",
-          "description": "Custom personal status message displayed beneath the user name.",
-          "maxLength": 140
-        },
-        "lastSeenAt": {
-          "type": "string",
-          "description": "Firestore server timestamp of last presence heartbeat."
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when the profile was first created."
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "handle": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._-]+$" },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "maxLength": 20 },
+        "statusMessage": { "type": "string", "maxLength": 140 },
+        "lastSeenAt": { "type": "string" },
+        "createdAt": { "type": "string" }
       },
       "required": ["uid", "displayName", "handle", "status", "statusMessage", "lastSeenAt", "createdAt"]
     },
-    "UserKeyBundle": {
-      "title": "Post-Quantum Public Key Bundle",
-      "description": "Public ML-KEM-768 and ECDH P-256 identity keys published by a member for hybrid post-quantum E2EE (private keys remain strictly on-device).",
+    "HandleLookup": {
+      "title": "Exact Handle Lookup",
+      "description": "Get-only exact @handle -> UID mapping (list denied) so users can send friend requests without any browsable directory.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Owner UID matching document ID.",
-          "maxLength": 128
-        },
-        "pqPublicKey": {
-          "type": "string",
-          "description": "Base64-encoded NIST FIPS 203 ML-KEM-768 public key (1184 bytes).",
-          "maxLength": 2000
-        },
-        "ecdhPublicKey": {
-          "type": "string",
-          "description": "Base64-encoded SPKI ECDH P-256 public key.",
-          "maxLength": 300
-        },
-        "keyFingerprint": {
-          "type": "string",
-          "description": "Verifiable SHA-256 safety fingerprint (XXXX-XXXX-XXXX-XXXX).",
-          "maxLength": 19,
-          "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$"
-        },
-        "keyVersion": {
-          "type": "integer",
-          "description": "Monotonically non-decreasing device key version."
-        },
-        "algorithm": {
-          "type": "string",
-          "description": "Hybrid PQ algorithm identifier (ML-KEM-768+ECDH-P256-AES-256-GCM).",
-          "maxLength": 64
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when public keys were last published."
-        }
+        "handle": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._-]+$" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["handle", "uid", "updatedAt"]
+    },
+    "UserKeyBundle": {
+      "title": "Post-Quantum Public Key Bundle",
+      "description": "Public ML-KEM-768 and ECDH P-256 identity keys (get-only, list denied; private keys stay on-device).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "pqPublicKey": { "type": "string", "maxLength": 2000 },
+        "ecdhPublicKey": { "type": "string", "maxLength": 300 },
+        "keyFingerprint": { "type": "string", "maxLength": 19, "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$" },
+        "keyVersion": { "type": "integer" },
+        "algorithm": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string" }
       },
       "required": ["uid", "pqPublicKey", "ecdhPublicKey", "keyFingerprint", "keyVersion", "algorithm", "updatedAt"]
     },
-    "BuddyEntry": {
-      "title": "Buddy Entry",
-      "description": "A user's saved buddy contact with custom group and optional nickname.",
+    "FriendRequest": {
+      "title": "Friend Request",
+      "description": "Pending friend request carrying sender's E2EE verification fingerprint for confirmation upon acceptance.",
       "type": "object",
       "properties": {
-        "ownerId": {
-          "type": "string",
-          "description": "UID of the user who owns this buddy list entry.",
-          "maxLength": 128
-        },
-        "contactUid": {
-          "type": "string",
-          "description": "UID of the buddy user.",
-          "maxLength": 128
-        },
-        "group": {
-          "type": "string",
-          "description": "Buddy list group folder (e.g. Friends, Family, Work).",
-          "maxLength": 40
-        },
-        "nickname": {
-          "type": "string",
-          "description": "Optional custom alias for the buddy.",
-          "maxLength": 60
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when the buddy was added."
-        }
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "fromDisplayName": { "type": "string", "maxLength": 60 },
+        "fromHandle": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._-]+$" },
+        "fromPhotoURL": { "type": "string", "maxLength": 500 },
+        "fromFingerprint": { "type": "string", "maxLength": 19, "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$" },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "group": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 140 },
+        "createdAt": { "type": "string" }
       },
-      "required": ["ownerId", "contactUid", "group", "nickname", "createdAt"]
+      "required": ["fromUid", "fromDisplayName", "fromHandle", "fromPhotoURL", "fromFingerprint", "toUid", "group", "note", "createdAt"]
+    },
+    "BuddyEntry": {
+      "title": "Verified Buddy Entry",
+      "description": "An accepted friend entry with E2EE code verification state.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "contactUid": { "type": "string", "maxLength": 128 },
+        "group": { "type": "string", "maxLength": 40 },
+        "nickname": { "type": "string", "maxLength": 60 },
+        "verifiedE2ee": { "type": "boolean" },
+        "verifiedFingerprint": { "type": "string", "maxLength": 19, "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$" },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["ownerId", "contactUid", "group", "nickname", "verifiedE2ee", "verifiedFingerprint", "createdAt"]
+    },
+    "ModerationEntry": {
+      "title": "Mute or Block Entry",
+      "description": "Owner-private mute or block record targeting another user UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["ownerId", "targetUid", "targetName", "createdAt"]
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "A public YaPoo chat room or private 1:1 direct message conversation.",
+      "description": "A chat room or friend-only 1:1 direct message conversation.",
       "type": "object",
       "properties": {
-        "type": {
-          "type": "string",
-          "description": "Conversation kind: room or dm.",
-          "maxLength": 10
-        },
-        "isPublic": {
-          "type": "boolean",
-          "description": "True for public chat rooms, false for private direct messages."
-        },
-        "name": {
-          "type": "string",
-          "description": "Display title of the room or fallback conversation title.",
-          "maxLength": 80
-        },
-        "topic": {
-          "type": "string",
-          "description": "Short room description or topic banner.",
-          "maxLength": 160
-        },
-        "icon": {
-          "type": "string",
-          "description": "Short emoji or icon identifier for the room.",
-          "maxLength": 16
-        },
-        "ownerId": {
-          "type": "string",
-          "description": "UID of the user who created the room or initiated the DM.",
-          "maxLength": 128
-        },
-        "participantIds": {
-          "type": "array",
-          "description": "List of participant UIDs (2 sorted UIDs for DMs, creator for rooms)."
-        },
-        "lastMessageId": {
-          "type": "string",
-          "description": "Document ID of the most recent message in this conversation.",
-          "maxLength": 128
-        },
-        "lastMessageText": {
-          "type": "string",
-          "description": "Opaque encrypted placeholder or BUZZ!!! summary preview.",
-          "maxLength": 200
-        },
-        "lastMessageSender": {
-          "type": "string",
-          "description": "Display name of the most recent sender.",
-          "maxLength": 60
-        },
-        "lastMessageSenderId": {
-          "type": "string",
-          "description": "UID of the most recent message sender.",
-          "maxLength": 128
-        },
-        "lastMessageAt": {
-          "type": "string",
-          "description": "Firestore server timestamp of the most recent message."
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when the conversation was created."
-        }
+        "type": { "type": "string", "maxLength": 10 },
+        "isPublic": { "type": "boolean" },
+        "name": { "type": "string", "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 160 },
+        "icon": { "type": "string", "maxLength": 16 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "participantIds": { "type": "array" },
+        "lastMessageId": { "type": "string", "maxLength": 128 },
+        "lastMessageText": { "type": "string", "maxLength": 200 },
+        "lastMessageSender": { "type": "string", "maxLength": 60 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "string" },
+        "createdAt": { "type": "string" }
       },
-      "required": [
-        "type",
-        "isPublic",
-        "name",
-        "topic",
-        "icon",
-        "ownerId",
-        "participantIds",
-        "lastMessageId",
-        "lastMessageText",
-        "lastMessageSender",
-        "lastMessageSenderId",
-        "lastMessageAt",
-        "createdAt"
-      ]
+      "required": ["type", "isPublic", "name", "topic", "icon", "ownerId", "participantIds", "lastMessageId", "lastMessageText", "lastMessageSender", "lastMessageSenderId", "lastMessageAt", "createdAt"]
     },
     "ConversationKeyBox": {
       "title": "Conversation Key Box",
       "description": "Per-recipient hybrid ML-KEM-768 + ECDH P-256 wrapped AES-256-GCM conversation key.",
       "type": "object",
       "properties": {
-        "recipientUid": {
-          "type": "string",
-          "description": "UID of the member this wrapped key belongs to.",
-          "maxLength": 128
-        },
-        "senderUid": {
-          "type": "string",
-          "description": "UID of the member who wrapped this conversation key.",
-          "maxLength": 128
-        },
-        "keyVersion": {
-          "type": "integer",
-          "description": "Recipient keyVersion targeted by this envelope."
-        },
-        "algorithm": {
-          "type": "string",
-          "description": "Hybrid PQ KEM + symmetric wrap algorithm.",
-          "maxLength": 64
-        },
-        "kemCiphertext": {
-          "type": "string",
-          "description": "Base64-encoded ML-KEM-768 ciphertext (1088 bytes).",
-          "maxLength": 2000
-        },
-        "ephemeralEcdhPub": {
-          "type": "string",
-          "description": "Base64-encoded ephemeral ECDH P-256 SPKI public key.",
-          "maxLength": 300
-        },
-        "iv": {
-          "type": "string",
-          "description": "Base64-encoded 96-bit AES-GCM IV.",
-          "maxLength": 32
-        },
-        "wrappedKey": {
-          "type": "string",
-          "description": "Base64-encoded AES-256-GCM wrapped 256-bit conversation key.",
-          "maxLength": 160
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when wrapped."
-        }
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "keyVersion": { "type": "integer" },
+        "algorithm": { "type": "string", "maxLength": 64 },
+        "kemCiphertext": { "type": "string", "maxLength": 2000 },
+        "ephemeralEcdhPub": { "type": "string", "maxLength": 300 },
+        "iv": { "type": "string", "maxLength": 32 },
+        "wrappedKey": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string" }
       },
-      "required": [
-        "recipientUid",
-        "senderUid",
-        "keyVersion",
-        "algorithm",
-        "kemCiphertext",
-        "ephemeralEcdhPub",
-        "iv",
-        "wrappedKey",
-        "createdAt"
-      ]
+      "required": ["recipientUid", "senderUid", "keyVersion", "algorithm", "kemCiphertext", "ephemeralEcdhPub", "iv", "wrappedKey", "createdAt"]
     },
     "ConversationKeyRequest": {
       "title": "Conversation Key Request",
-      "description": "Signal from a conversation member requesting their ML-KEM-768 wrapped conversation key.",
+      "description": "Pending post-quantum key-exchange request for a conversation member.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "Requester UID matching document ID.",
-          "maxLength": 128
-        },
-        "keyVersion": {
-          "type": "integer",
-          "description": "Requester's active device keyVersion."
-        },
-        "requestedAt": {
-          "type": "string",
-          "description": "Firestore server timestamp of the request."
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "keyVersion": { "type": "integer" },
+        "requestedAt": { "type": "string" }
       },
       "required": ["uid", "keyVersion", "requestedAt"]
     },
     "Message": {
       "title": "Message",
-      "description": "An end-to-end encrypted instant message or BUZZ!! alert within a conversation.",
+      "description": "End-to-end encrypted instant message or BUZZ!!! alert.",
       "type": "object",
       "properties": {
-        "senderId": {
-          "type": "string",
-          "description": "UID of the message sender.",
-          "maxLength": 128
-        },
-        "senderName": {
-          "type": "string",
-          "description": "Sender display name snapshot.",
-          "maxLength": 60
-        },
-        "senderPhotoURL": {
-          "type": "string",
-          "description": "Optional sender avatar URL.",
-          "maxLength": 500
-        },
-        "text": {
-          "type": "string",
-          "description": "Opaque encrypted placeholder for text messages or BUZZ!!! for buzz events.",
-          "maxLength": 64
-        },
-        "kind": {
-          "type": "string",
-          "description": "Message type: text or buzz.",
-          "maxLength": 10
-        },
-        "encrypted": {
-          "type": "boolean",
-          "description": "True for AES-256-GCM encrypted text messages, false for BUZZ!!! alerts."
-        },
-        "ciphertext": {
-          "type": "string",
-          "description": "Base64-encoded AES-256-GCM ciphertext.",
-          "maxLength": 8192
-        },
-        "iv": {
-          "type": "string",
-          "description": "Base64-encoded 96-bit AES-GCM nonce.",
-          "maxLength": 32
-        },
-        "encryptionAlg": {
-          "type": "string",
-          "description": "Hybrid PQ encryption algorithm identifier.",
-          "maxLength": 64
-        },
-        "createdAt": {
-          "type": "string",
-          "description": "Firestore server timestamp when the message was sent."
-        }
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 60 },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
+        "text": { "type": "string", "maxLength": 64 },
+        "kind": { "type": "string", "maxLength": 10 },
+        "encrypted": { "type": "boolean" },
+        "ciphertext": { "type": "string", "maxLength": 8192 },
+        "iv": { "type": "string", "maxLength": 32 },
+        "encryptionAlg": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string" }
       },
-      "required": [
-        "senderId",
-        "senderName",
-        "senderPhotoURL",
-        "text",
-        "kind",
-        "encrypted",
-        "ciphertext",
-        "iv",
-        "encryptionAlg",
-        "createdAt"
-      ]
+      "required": ["senderId", "senderName", "senderPhotoURL", "text", "kind", "encrypted", "ciphertext", "iv", "encryptionAlg", "createdAt"]
     },
     "TypingIndicator": {
       "title": "Typing Indicator",
-      "description": "Ephemeral real-time typing status for a participant inside a conversation.",
+      "description": "Ephemeral real-time typing status inside a conversation.",
       "type": "object",
       "properties": {
-        "uid": {
-          "type": "string",
-          "description": "UID of the typing participant.",
-          "maxLength": 128
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Display name shown in the typing bar.",
-          "maxLength": 60
-        },
-        "updatedAt": {
-          "type": "string",
-          "description": "Firestore server timestamp of the latest keystroke."
-        }
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string" }
       },
       "required": ["uid", "displayName", "updatedAt"]
     }
   },
   "firestore": {
-    "/profiles/{uid}": {
-      "schema": "UserProfile",
-      "description": "Authenticated user directory and live messenger presence."
-    },
-    "/userKeys/{uid}": {
-      "schema": "UserKeyBundle",
-      "description": "Public ML-KEM-768 + ECDH P-256 identity key directory."
-    },
-    "/buddies/{buddyId}": {
-      "schema": "BuddyEntry",
-      "description": "Personal buddy list entries owned by each user."
-    },
-    "/conversations/{conversationId}": {
-      "schema": "Conversation",
-      "description": "Public chat rooms and private 1:1 direct message threads."
-    },
-    "/conversations/{conversationId}/keyBoxes/{recipientUid}": {
-      "schema": "ConversationKeyBox",
-      "description": "Per-member hybrid ML-KEM-768 + ECDH P-256 wrapped AES-256-GCM conversation keys."
-    },
-    "/conversations/{conversationId}/keyRequests/{uid}": {
-      "schema": "ConversationKeyRequest",
-      "description": "Pending post-quantum key-exchange requests for members joining a conversation."
-    },
-    "/conversations/{conversationId}/messages/{messageId}": {
-      "schema": "Message",
-      "description": "End-to-end encrypted real-time messages and BUZZ!! alerts inside a conversation."
-    },
-    "/conversations/{conversationId}/typing/{uid}": {
-      "schema": "TypingIndicator",
-      "description": "Live typing presence per conversation participant."
-    }
+    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable by self, accepted friends, or pending request counterparts." },
+    "/handleDirectory/{handle}": { "schema": "HandleLookup", "description": "Non-listable exact @handle -> UID lookup for private friend requests." },
+    "/userKeys/{uid}": { "schema": "UserKeyBundle", "description": "Non-listable public ML-KEM-768 + ECDH P-256 identity keys." },
+    "/friendRequests/{reqId}": { "schema": "FriendRequest", "description": "Pending friend requests with E2EE fingerprints." },
+    "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, E2EE-verified friend list entries." },
+    "/mutes/{muteId}": { "schema": "ModerationEntry", "description": "Owner-private muted user entries." },
+    "/blocks/{blockId}": { "schema": "ModerationEntry", "description": "Owner-private blocked user entries enforced server-side." },
+    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and friend-only 1:1 direct messages." },
+    "/conversations/{conversationId}/keyBoxes/{recipientUid}": { "schema": "ConversationKeyBox", "description": "Hybrid PQ wrapped conversation keys." },
+    "/conversations/{conversationId}/keyRequests/{uid}": { "schema": "ConversationKeyRequest", "description": "Pending conversation key requests." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory E2EE messages and BUZZ!!! alerts." },
+    "/conversations/{conversationId}/typing/{uid}": { "schema": "TypingIndicator", "description": "Real-time typing presence." }
   }
 }

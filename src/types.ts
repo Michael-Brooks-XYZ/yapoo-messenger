@@ -19,6 +19,12 @@ export interface UserProfile {
   createdAt: Timestamp | null;
 }
 
+export interface HandleLookup {
+  handle: string;
+  uid: string;
+  updatedAt: Timestamp | null;
+}
+
 export interface UserKeyBundle {
   uid: string;
   pqPublicKey: string;
@@ -53,6 +59,37 @@ export interface BuddyEntry {
   contactUid: string;
   group: string;
   nickname: string;
+  verifiedE2ee: boolean;
+  verifiedFingerprint: string;
+  createdAt: Timestamp | null;
+}
+
+export interface FriendRequest {
+  id: string;
+  fromUid: string;
+  fromDisplayName: string;
+  fromHandle: string;
+  fromPhotoURL: string;
+  fromFingerprint: string;
+  toUid: string;
+  group: string;
+  note: string;
+  createdAt: Timestamp | null;
+}
+
+export interface MuteEntry {
+  id: string;
+  ownerId: string;
+  targetUid: string;
+  targetName: string;
+  createdAt: Timestamp | null;
+}
+
+export interface BlockEntry {
+  id: string;
+  ownerId: string;
+  targetUid: string;
+  targetName: string;
   createdAt: Timestamp | null;
 }
 

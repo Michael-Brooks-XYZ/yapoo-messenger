@@ -67,6 +67,20 @@ export async function computeKeyFingerprint(
   return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
 }
 
+export async function computeMutualVerificationCode(
+  fingerprintA: string,
+  fingerprintB: string
+): Promise<string> {
+  const [first, second] = [fingerprintA.trim().toUpperCase(), fingerprintB.trim().toUpperCase()].sort();
+  const input = encoder.encode(`${PQ_ALGORITHM}|MUTUAL|${first}|${second}`);
+  const digest = await crypto.subtle.digest('SHA-256', input);
+  const bytes = new Uint8Array(digest).subarray(0, 8);
+  const hex = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0').toUpperCase())
+    .join('');
+  return `${hex.slice(0, 4)}-${hex.slice(4, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}`;
+}
+
 export async function generateDeviceIdentity(
   uid: string,
   keyVersion = 1
