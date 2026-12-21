@@ -1,0 +1,6 @@
+{
+  "projects": {
+    "default": "carbide-platform-23x0l",
+    "production": "carbide-platform-23x0l"
+  }
+}

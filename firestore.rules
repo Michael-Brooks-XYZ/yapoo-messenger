@@ -1,0 +1,333 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection profiles (ID: {uid}) -> fields:
+//    - uid: string (required, immutable, == {uid}, size <= 128)
+//    - displayName: string (required, 1..60)
+//    - handle: string (required, 2..32, regex ^[a-z0-9._-]+$)
+//    - photoURL: string (required, empty or valid http/https URL, size <= 500)
+//    - status: string (required, enum: available, busy, brb, stepped_out, invisible, offline)
+//    - statusMessage: string (required, size <= 140)
+//    - lastSeenAt: timestamp (required, == request.time on write)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+// 2. Collection buddies (ID: {ownerId}_{contactUid}) -> fields:
+//    - ownerId: string (required, immutable, == request.auth.uid, size <= 128)
+//    - contactUid: string (required, immutable, != ownerId, existing profile, size <= 128)
+//    - group: string (required, 1..40)
+//    - nickname: string (required, size <= 60)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+// 3. Collection conversations (ID: {conversationId}; DMs use canonical dm_{uidA}_{uidB} with uidA < uidB; rooms forbidden from ^dm_) -> fields:
+//    - type: string (required, immutable, enum: room, dm)
+//    - isPublic: bool (required, immutable; true for room, false for dm)
+//    - name: string (required, 1..80)
+//    - topic: string (required, size <= 160)
+//    - icon: string (required, size <= 16)
+//    - ownerId: string (required, immutable, == request.auth.uid on create, size <= 128)
+//    - participantIds: list<string> (required, immutable; [uid] on room create; 2 sorted unique UIDs on dm)
+//    - lastMessageId: string (required, '' on create, size <= 128)
+//    - lastMessageText: string (required, '' on create, size <= 200)
+//    - lastMessageSender: string (required, '' on create, size <= 60)
+//    - lastMessageSenderId: string (required, '' on create, size <= 128)
+//    - lastMessageAt: timestamp (required, == request.time on create/summary update)
+//    - createdAt: timestamp (required, immutable, == request.time on create)
+// 4. Subcollection conversations/{conversationId}/messages/{messageId} -> fields:
+//    - senderId: string (required, == request.auth.uid, size <= 128)
+//    - senderName: string (required, 1..60)
+//    - senderPhotoURL: string (required, empty or valid http/https URL, size <= 500)
+//    - text: string (required, 1..1500)
+//    - kind: string (required, enum: text, buzz)
+//    - createdAt: timestamp (required, == request.time on create)
+// 5. Subcollection conversations/{conversationId}/typing/{uid} -> fields:
+//    - uid: string (required, == {uid} == request.auth.uid, size <= 128)
+//    - displayName: string (required, 1..60)
+//    - updatedAt: timestamp (required, == request.time)
+//
+// Access Matrix:
+// - profiles/{uid}:
+//     get/list: any authenticated user (PII-free directory for buddy search & presence)
+//     create/update: owner (uid == request.auth.uid) with schema + immutability validation
+//     delete: owner (uid == request.auth.uid)
+// - buddies/{buddyId}:
+//     get/list/delete: owner (resource.data.ownerId == request.auth.uid)
+//     create/update: owner (ownerId == request.auth.uid) with schema + contact existence check
+// - conversations/{conversationId}:
+//     get: authenticated user where doc exists and (isPublic == true OR uid in participantIds), OR doc is null and ID is caller's own canonical DM ID or one of the 3 starter room IDs
+//     list: authenticated user where isPublic == true OR request.auth.uid in participantIds
+//     create: authenticated owner (ownerId == request.auth.uid) with safe empty summary initial state and strict DM/room ID namespace separation
+//     update: (a) room owner editing only name/topic/icon, OR
+//             (b) authorized member atomic batch summary update paired with child message create via existsAfter/getAfter
+//     delete: room owner only (resource.data.type == 'room' && resource.data.ownerId == request.auth.uid)
+// - conversations/{conversationId}/messages/{messageId}:
+//     get/list: authenticated user with access to parent conversation
+//     create: authenticated member with senderId == request.auth.uid atomically paired with parent summary update via existsAfter/getAfter
+//     update: denied (messages are immutable)
+//     delete: message sender (resource.data.senderId == request.auth.uid)
+// - conversations/{conversationId}/typing/{uid}:
+//     get/list: authenticated user with access to parent conversation
+//     create/update: owner (uid == request.auth.uid) with access to parent conversation
+//     delete: owner (uid == request.auth.uid)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidOptionalUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url == '' || url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidStatus(status) {
+      return status is string &&
+        status in ['available', 'busy', 'brb', 'stepped_out', 'invisible', 'offline'];
+    }
+
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'handle', 'photoURL',
+          'status', 'statusMessage', 'lastSeenAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'handle', 'photoURL',
+          'status', 'statusMessage', 'lastSeenAt', 'createdAt'
+        ]) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.handle is string && data.handle.size() >= 2 && data.handle.size() <= 32 &&
+        data.handle.matches("^[a-z0-9._-]+$") &&
+        isValidOptionalUrl(data.photoURL) &&
+        isValidStatus(data.status) &&
+        data.statusMessage is string && data.statusMessage.size() <= 140 &&
+        data.lastSeenAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBuddy(data, buddyId) {
+      return data.keys().hasAll(['ownerId', 'contactUid', 'group', 'nickname', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'contactUid', 'group', 'nickname', 'createdAt']) &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.contactUid is string && data.contactUid.size() >= 1 && data.contactUid.size() <= 128 &&
+        data.contactUid != data.ownerId &&
+        buddyId == data.ownerId + '_' + data.contactUid &&
+        data.group is string && data.group.size() >= 1 && data.group.size() <= 40 &&
+        data.nickname is string && data.nickname.size() <= 60 &&
+        data.createdAt is timestamp;
+    }
+
+    function isParticipantDmId(conversationId) {
+      let parts = conversationId.split('_');
+      return parts.size() == 3 &&
+        parts[0] == 'dm' &&
+        parts[1].size() >= 1 &&
+        parts[2].size() >= 1 &&
+        parts[1] < parts[2] &&
+        (request.auth.uid == parts[1] || request.auth.uid == parts[2]);
+    }
+
+    function isStarterRoomId(conversationId) {
+      return conversationId in ['room-lobby-general', 'room-90s-2000s', 'room-tech-lounge'];
+    }
+
+    function isValidConversation(data, conversationId) {
+      return data.keys().hasAll([
+          'type', 'isPublic', 'name', 'topic', 'icon', 'ownerId', 'participantIds',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId',
+          'lastMessageAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'type', 'isPublic', 'name', 'topic', 'icon', 'ownerId', 'participantIds',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId',
+          'lastMessageAt', 'createdAt'
+        ]) &&
+        data.type is string && data.type in ['room', 'dm'] &&
+        data.isPublic is bool &&
+        ((data.type == 'room' && data.isPublic == true) ||
+         (data.type == 'dm' && data.isPublic == false)) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.topic is string && data.topic.size() <= 160 &&
+        data.icon is string && data.icon.size() <= 16 &&
+        data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+        data.participantIds is list &&
+        data.participantIds.size() >= 1 &&
+        data.participantIds.size() <= 50 &&
+        data.participantIds.size() == data.participantIds.toSet().size() &&
+        ((data.type == 'room' && !conversationId.matches('^dm_.*')) ||
+         (data.type == 'dm' &&
+          data.participantIds.size() == 2 &&
+          data.participantIds[0] is string &&
+          data.participantIds[1] is string &&
+          data.participantIds[0] < data.participantIds[1] &&
+          conversationId == 'dm_' + data.participantIds[0] + '_' + data.participantIds[1])) &&
+        data.lastMessageId is string && data.lastMessageId.size() <= 128 &&
+        data.lastMessageText is string && data.lastMessageText.size() <= 200 &&
+        data.lastMessageSender is string && data.lastMessageSender.size() <= 60 &&
+        data.lastMessageSenderId is string && data.lastMessageSenderId.size() <= 128 &&
+        data.lastMessageAt is timestamp &&
+        data.createdAt is timestamp;
+    }
+
+    function canAccessConversationData(convData) {
+      return convData.isPublic == true || request.auth.uid in convData.participantIds;
+    }
+
+    function canAccessConversation(conversationId) {
+      let convPath = /databases/$(database)/documents/conversations/$(conversationId);
+      return exists(convPath) && canAccessConversationData(get(convPath).data);
+    }
+
+    function matchesCreatedMessageSummary(msgPath) {
+      let msgData = getAfter(msgPath).data;
+      return msgData.senderId == request.auth.uid &&
+        msgData.senderName == request.resource.data.lastMessageSender &&
+        ((msgData.text.size() <= 200 && request.resource.data.lastMessageText == msgData.text) ||
+         (msgData.text.size() > 200 && request.resource.data.lastMessageText == msgData.text[0:200]));
+    }
+
+    function isValidSummaryUpdate(conversationId) {
+      return canAccessConversationData(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId', 'lastMessageAt'
+        ]) &&
+        request.resource.data.lastMessageId is string &&
+        request.resource.data.lastMessageId.size() >= 1 &&
+        request.resource.data.lastMessageId.size() <= 128 &&
+        !request.resource.data.lastMessageId.matches('.*[/].*') &&
+        request.resource.data.lastMessageSenderId == request.auth.uid &&
+        request.resource.data.lastMessageAt == request.time &&
+        !exists(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId)) &&
+        existsAfter(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId)) &&
+        matchesCreatedMessageSummary(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId));
+    }
+
+    function isValidRoomOwnerEdit() {
+      return resource.data.type == 'room' &&
+        resource.data.ownerId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'topic', 'icon']);
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'senderPhotoURL', 'text', 'kind', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'senderPhotoURL', 'text', 'kind', 'createdAt']) &&
+        data.senderId is string && data.senderId == request.auth.uid && data.senderId.size() <= 128 &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+        isValidOptionalUrl(data.senderPhotoURL) &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1500 &&
+        data.kind is string && data.kind in ['text', 'buzz'] &&
+        ((data.kind == 'text') || (data.kind == 'buzz' && data.text == 'BUZZ!!!')) &&
+        data.createdAt is timestamp &&
+        data.createdAt == request.time;
+    }
+
+    function isValidTyping(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'updatedAt']) &&
+        data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.updatedAt is timestamp &&
+        data.updatedAt == request.time;
+    }
+
+    match /profiles/{uid} {
+      allow get, list: if isAuthenticated();
+      allow create: if isOwner(uid) &&
+        isValidProfile(request.resource.data, uid) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.lastSeenAt == request.time;
+      allow update: if isOwner(uid) &&
+        isValidProfile(request.resource.data, uid) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+        request.resource.data.lastSeenAt == request.time;
+      allow delete: if isOwner(uid);
+    }
+
+    match /buddies/{buddyId} {
+      allow get: if isAuthenticated() && (
+        (resource != null && resource.data.ownerId == request.auth.uid) ||
+        (resource == null &&
+          buddyId.split('_').size() == 2 &&
+          buddyId.split('_')[0] == request.auth.uid &&
+          buddyId.split('_')[1].size() >= 1 &&
+          buddyId.split('_')[1] != request.auth.uid)
+      );
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidBuddy(request.resource.data, buddyId) &&
+        exists(/databases/$(database)/documents/profiles/$(request.resource.data.contactUid)) &&
+        request.resource.data.createdAt == request.time;
+      allow update: if isAuthenticated() &&
+        resource.data.ownerId == request.auth.uid &&
+        isValidBuddy(request.resource.data, buddyId) &&
+        areImmutableFieldsUnchanged(['ownerId', 'contactUid', 'createdAt']);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /conversations/{conversationId} {
+      allow get: if isAuthenticated() && (
+        (resource != null && canAccessConversationData(resource.data)) ||
+        (resource == null && (isParticipantDmId(conversationId) || isStarterRoomId(conversationId)))
+      );
+      allow list: if isAuthenticated() && canAccessConversationData(resource.data);
+      allow create: if isAuthenticated() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidConversation(request.resource.data, conversationId) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.lastMessageAt == request.time &&
+        request.resource.data.lastMessageId == '' &&
+        request.resource.data.lastMessageText == '' &&
+        request.resource.data.lastMessageSender == '' &&
+        request.resource.data.lastMessageSenderId == '' &&
+        ((request.resource.data.type == 'room' &&
+          request.resource.data.participantIds == [request.auth.uid]) ||
+         (request.resource.data.type == 'dm' &&
+          request.auth.uid in request.resource.data.participantIds &&
+          exists(/databases/$(database)/documents/profiles/$(request.resource.data.participantIds[0])) &&
+          exists(/databases/$(database)/documents/profiles/$(request.resource.data.participantIds[1]))));
+      allow update: if isAuthenticated() &&
+        isValidConversation(request.resource.data, conversationId) &&
+        areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
+        isValidRoomOwnerEdit();
+      allow update: if isAuthenticated() &&
+        isValidConversation(request.resource.data, conversationId) &&
+        areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
+        isValidSummaryUpdate(conversationId);
+      allow delete: if isAuthenticated() &&
+        resource.data.type == 'room' &&
+        resource.data.ownerId == request.auth.uid;
+
+      match /messages/{messageId} {
+        allow get, list: if isAuthenticated() && canAccessConversation(conversationId);
+        allow create: if isAuthenticated() &&
+          canAccessConversation(conversationId) &&
+          isValidMessage(request.resource.data) &&
+          existsAfter(/databases/$(database)/documents/conversations/$(conversationId)) &&
+          getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageId == messageId &&
+          getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageSenderId == request.auth.uid;
+        allow update: if false;
+        allow delete: if isAuthenticated() && resource.data.senderId == request.auth.uid;
+      }
+
+      match /typing/{uid} {
+        allow get, list: if isAuthenticated() && canAccessConversation(conversationId);
+        allow create, update: if isOwner(uid) &&
+          canAccessConversation(conversationId) &&
+          isValidTyping(request.resource.data, uid);
+        allow delete: if isOwner(uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

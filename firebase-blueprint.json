@@ -1,0 +1,247 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Public directory profile and presence state for a YaPoo Messenger member.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Authentication UID matching the document ID.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Member display name shown in buddy lists and chat messages.",
+          "maxLength": 60
+        },
+        "handle": {
+          "type": "string",
+          "description": "Lowercase YaPoo ID handle used for searching and adding buddies.",
+          "maxLength": 32,
+          "pattern": "^[a-z0-9._-]+$"
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional avatar image URL from Google account.",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "description": "Classic messenger presence state: available, busy, brb, stepped_out, invisible, offline.",
+          "maxLength": 20
+        },
+        "statusMessage": {
+          "type": "string",
+          "description": "Custom personal status message displayed beneath the user name.",
+          "maxLength": 140
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "description": "Firestore server timestamp of last presence heartbeat."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when the profile was first created."
+        }
+      },
+      "required": ["uid", "displayName", "handle", "status", "statusMessage", "lastSeenAt", "createdAt"]
+    },
+    "BuddyEntry": {
+      "title": "Buddy Entry",
+      "description": "A user's saved buddy contact with custom group and optional nickname.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who owns this buddy list entry.",
+          "maxLength": 128
+        },
+        "contactUid": {
+          "type": "string",
+          "description": "UID of the buddy user.",
+          "maxLength": 128
+        },
+        "group": {
+          "type": "string",
+          "description": "Buddy list group folder (e.g. Friends, Family, Work).",
+          "maxLength": 40
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Optional custom alias for the buddy.",
+          "maxLength": 60
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when the buddy was added."
+        }
+      },
+      "required": ["ownerId", "contactUid", "group", "nickname", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "A public YaPoo chat room or private 1:1 direct message conversation.",
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "description": "Conversation kind: room or dm.",
+          "maxLength": 10
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "True for public chat rooms, false for private direct messages."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display title of the room or fallback conversation title.",
+          "maxLength": 80
+        },
+        "topic": {
+          "type": "string",
+          "description": "Short room description or topic banner.",
+          "maxLength": 160
+        },
+        "icon": {
+          "type": "string",
+          "description": "Short emoji or icon identifier for the room.",
+          "maxLength": 16
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the user who created the room or initiated the DM.",
+          "maxLength": 128
+        },
+        "participantIds": {
+          "type": "array",
+          "description": "List of participant UIDs (2 UIDs for DMs, optional members for rooms)."
+        },
+        "lastMessageId": {
+          "type": "string",
+          "description": "Document ID of the most recent message in this conversation.",
+          "maxLength": 128
+        },
+        "lastMessageText": {
+          "type": "string",
+          "description": "Preview snippet of the most recent message or BUZZ!!.",
+          "maxLength": 200
+        },
+        "lastMessageSender": {
+          "type": "string",
+          "description": "Display name of the most recent sender.",
+          "maxLength": 60
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "description": "UID of the most recent message sender.",
+          "maxLength": 128
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "description": "Firestore server timestamp of the most recent message."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when the conversation was created."
+        }
+      },
+      "required": [
+        "type",
+        "isPublic",
+        "name",
+        "topic",
+        "icon",
+        "ownerId",
+        "participantIds",
+        "lastMessageId",
+        "lastMessageText",
+        "lastMessageSender",
+        "lastMessageSenderId",
+        "lastMessageAt",
+        "createdAt"
+      ]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "An instant message or BUZZ!! alert within a conversation.",
+      "type": "object",
+      "properties": {
+        "senderId": {
+          "type": "string",
+          "description": "UID of the message sender.",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "description": "Sender display name snapshot.",
+          "maxLength": 60
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "description": "Optional sender avatar URL.",
+          "maxLength": 500
+        },
+        "text": {
+          "type": "string",
+          "description": "Message body or BUZZ!! text.",
+          "maxLength": 1500
+        },
+        "kind": {
+          "type": "string",
+          "description": "Message type: text or buzz.",
+          "maxLength": 10
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Firestore server timestamp when the message was sent."
+        }
+      },
+      "required": ["senderId", "senderName", "senderPhotoURL", "text", "kind", "createdAt"]
+    },
+    "TypingIndicator": {
+      "title": "Typing Indicator",
+      "description": "Ephemeral real-time typing status for a participant inside a conversation.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID of the typing participant.",
+          "maxLength": 128
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the typing bar.",
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Firestore server timestamp of the latest keystroke."
+        }
+      },
+      "required": ["uid", "displayName", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": "UserProfile",
+      "description": "Authenticated user directory and live messenger presence."
+    },
+    "/buddies/{buddyId}": {
+      "schema": "BuddyEntry",
+      "description": "Personal buddy list entries owned by each user."
+    },
+    "/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "Public chat rooms and private 1:1 direct message threads."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Real-time messages and BUZZ!! alerts inside a conversation."
+    },
+    "/conversations/{conversationId}/typing/{uid}": {
+      "schema": "TypingIndicator",
+      "description": "Live typing presence per conversation participant."
+    }
+  }
+}

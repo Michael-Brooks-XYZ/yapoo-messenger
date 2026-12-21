@@ -1,0 +1,28 @@
+services:
+  yapoo-messenger:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: yapoo-messenger
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8080"
+    environment:
+      - NODE_ENV=production
+      - DOCKER=true
+      - HOST=0.0.0.0
+      - PORT=8080
+      # Optional: override firebase-applet-config.json when bringing your own Firebase project
+      # - YAPOO_FIREBASE_API_KEY=${YAPOO_FIREBASE_API_KEY:-}
+      # - YAPOO_FIREBASE_AUTH_DOMAIN=${YAPOO_FIREBASE_AUTH_DOMAIN:-}
+      # - YAPOO_FIREBASE_PROJECT_ID=${YAPOO_FIREBASE_PROJECT_ID:-}
+      # - YAPOO_FIREBASE_STORAGE_BUCKET=${YAPOO_FIREBASE_STORAGE_BUCKET:-}
+      # - YAPOO_FIREBASE_MESSAGING_SENDER_ID=${YAPOO_FIREBASE_MESSAGING_SENDER_ID:-}
+      # - YAPOO_FIREBASE_APP_ID=${YAPOO_FIREBASE_APP_ID:-}
+      # - YAPOO_FIRESTORE_DATABASE_ID=${YAPOO_FIRESTORE_DATABASE_ID:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
