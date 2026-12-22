@@ -2174,3 +2174,417 @@ button {
   background: var(--buzz-soft);
   color: var(--buzz);
 }
+
+/* DM-First -> Add to Friends Banner & Pill */
+.dm-add-friend-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 14px;
+  background: linear-gradient(90deg, #f5f0ff 0%, #ede7fb 100%);
+  border-bottom: 1px solid var(--border-strong);
+  font-size: 0.78rem;
+  color: var(--text-primary);
+}
+
+.dm-add-friend-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 200px;
+  line-height: 1.4;
+}
+
+.dm-pending-friend-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.dm-stranger-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--brand-soft);
+  color: var(--brand);
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+/* Peer-to-Peer Status & Media Transfer */
+.p2p-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-tint);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.p2p-status-pill.connected {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+  color: #047857;
+}
+
+.p2p-status-pill.connecting {
+  background: #fffbeb;
+  border-color: #fde68a;
+  color: #b45309;
+}
+
+.p2p-attach-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: 12px;
+  background: var(--surface-tint);
+  border: 1px solid var(--border-strong);
+}
+
+.p2p-attach-thumb {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.p2p-quality-chip {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.p2p-quality-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
+}
+
+.p2p-media-bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.p2p-photo-thumb-btn {
+  border: none;
+  padding: 0;
+  background: transparent;
+  cursor: zoom-in;
+  display: block;
+  border-radius: 10px;
+  overflow: hidden;
+  max-width: 280px;
+}
+
+.p2p-photo-thumb {
+  display: block;
+  max-width: 100%;
+  max-height: 240px;
+  object-fit: cover;
+  border-radius: 10px;
+  border: 1px solid rgba(91, 45, 144, 0.14);
+}
+
+.p2p-audio-box {
+  min-width: 220px;
+  max-width: 280px;
+}
+
+.p2p-media-pending-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(91, 45, 144, 0.06);
+  border: 1px dashed var(--border-strong);
+}
+
+.p2p-media-stats {
+  font-size: 0.69rem;
+  color: var(--text-muted);
+}
+
+.message-row.mine .p2p-media-stats {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.lightbox-card {
+  width: min(680px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  padding: 16px;
+  box-shadow: var(--shadow-lg);
+}
+
+.lightbox-img {
+  display: block;
+  max-width: 100%;
+  max-height: 70dvh;
+  margin: 0 auto;
+  border-radius: 10px;
+  object-fit: contain;
+  background: #140f1f;
+}
+
+/* YaPoo! RetroCam Modal */
+.webcam-live-btn {
+  background: #fef2f2 !important;
+  border-color: #fca5a5 !important;
+  color: #dc2626 !important;
+  font-weight: 800;
+}
+
+.webcam-modal-card {
+  width: min(680px, 100%);
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid #4c1d95;
+  background: #f5f3fa;
+}
+
+.webcam-titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: linear-gradient(180deg, #7c3aed 0%, #5b21b6 55%, #4c1d95 100%);
+  color: #ffffff;
+  border-bottom: 1px solid #3b0764;
+}
+
+.webcam-title-text {
+  font-size: 0.86rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+}
+
+.webcam-led {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #94a3b8;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.webcam-led.live {
+  background: #22c55e;
+  box-shadow: 0 0 8px #4ade80;
+}
+
+.webcam-close-btn {
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  border-radius: 7px;
+  width: 26px;
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.webcam-stage {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.webcam-stage.two-up {
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.webcam-screen-box {
+  background: #1b132b;
+  border: 2px solid #c4b5fd;
+  border-radius: 12px;
+  overflow: hidden;
+  box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.55);
+}
+
+.webcam-screen-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  background: #2e1d4a;
+  color: #e9d5ff;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.webcam-live-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 0.62rem;
+  font-weight: 800;
+}
+
+.webcam-idle-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #cbd5e1;
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+.webcam-viewport {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: radial-gradient(circle at center, #26183d 0%, #120b1f 100%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.webcam-viewport.crt-scanlines::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0) 0px,
+    rgba(255, 255, 255, 0) 2px,
+    rgba(10, 6, 20, 0.18) 3px
+  );
+}
+
+.webcam-local-canvas,
+.webcam-remote-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.webcam-local-canvas.pixelated {
+  image-rendering: pixelated;
+}
+
+.webcam-placeholder {
+  text-align: center;
+  color: #c4b5fd;
+  padding: 16px;
+}
+
+.webcam-preset-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 0 14px 10px;
+}
+
+.webcam-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 0.72rem;
+  text-align: left;
+}
+
+.webcam-preset-btn span {
+  font-size: 0.65rem;
+  color: var(--text-muted);
+}
+
+.webcam-preset-btn.active {
+  background: var(--brand-soft);
+  border-color: var(--brand);
+  color: var(--brand-deep);
+}
+
+.webcam-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.webcam-status-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+/* PWA Install Pop-Up */
+.pwa-install-card {
+  width: min(440px, 100%);
+}
+
+.pwa-benefits-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pwa-benefit-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pwa-manual-box {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: #faf7ff;
+  border: 1px solid var(--border-strong);
+}
+
+.pwa-steps-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}

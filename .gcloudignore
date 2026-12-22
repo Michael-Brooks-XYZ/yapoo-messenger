@@ -11,3 +11,6 @@ coverage/
 *.map
 *.d.ts
 *.tsbuildinfo
+android/
+.github/
+*.apk

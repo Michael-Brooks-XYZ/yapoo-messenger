@@ -112,7 +112,32 @@ export interface Conversation {
   createdAt: Timestamp | null;
 }
 
-export type MessageKind = 'text' | 'buzz';
+export type MessageKind = 'text' | 'buzz' | 'p2p_media';
+
+export interface MediaPayload {
+  mediaType: 'image' | 'audio';
+  mimeType: string;
+  dataUrl: string;
+  caption: string;
+  width?: number;
+  height?: number;
+  originalBytes: number;
+  optimizedBytes: number;
+  fileName?: string;
+}
+
+export interface P2pMediaMeta {
+  p2pMedia: true;
+  mediaId: string;
+  mediaType: 'image' | 'audio';
+  mimeType: string;
+  caption: string;
+  width?: number;
+  height?: number;
+  originalBytes: number;
+  optimizedBytes: number;
+  fileName?: string;
+}
 
 export interface ChatMessage {
   id: string;
@@ -130,6 +155,8 @@ export interface ChatMessage {
 
 export interface DecryptedChatMessage extends ChatMessage {
   displayText: string;
+  mediaPayload?: MediaPayload | null;
+  p2pMediaMeta?: P2pMediaMeta | null;
   decryptionState: 'decrypted' | 'plaintext' | 'locked';
 }
 
@@ -137,6 +164,26 @@ export interface TypingUser {
   uid: string;
   displayName: string;
   updatedAt: Timestamp | null;
+}
+
+export type RetroCamPreset = 'classic_2002' | 'super_2005' | 'clear_retro';
+
+export interface WebcamSession {
+  uid: string;
+  displayName: string;
+  preset: RetroCamPreset;
+  hasAudio: boolean;
+  active: boolean;
+  updatedAt: Timestamp | null;
+}
+
+export interface RtcSignal {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  kind: 'offer' | 'answer' | 'ice' | 'bye' | 'm_offer' | 'm_answer' | 'm_ice' | 'm_bye';
+  payload: string;
+  createdAt: Timestamp | null;
 }
 
 export type MobileTab = 'chats' | 'buddies' | 'rooms' | 'profile';

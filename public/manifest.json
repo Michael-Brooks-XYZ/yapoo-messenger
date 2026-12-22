@@ -1,21 +1,27 @@
 {
-  "name": "YaPoo Messenger",
+  "id": "/",
+  "name": "YaPoo! Messenger",
   "short_name": "YaPoo!",
-  "description": "Classic instant messaging reimagined for desktop and mobile with live buddy lists, chat rooms, emoticons, and BUZZ!! alerts.",
+  "description": "Classic instant messaging reimagined for desktop and mobile with Post-Quantum E2EE, retro webcam chat, optimized encrypted photo sharing, and BUZZ!! alerts.",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#f6f5fb",
   "theme_color": "#5b2d90",
+  "categories": ["social", "communication"],
   "icons": [
     {
       "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     },
     {
       "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

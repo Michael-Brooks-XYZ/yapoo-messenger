@@ -186,21 +186,50 @@
         "createdAt": { "type": "string" }
       },
       "required": ["publicKey", "privateKey", "createdAt"]
+    },
+    "WebcamSession": {
+      "title": "Retro Webcam Presence Session",
+      "description": "Ephemeral presence doc indicating whether a conversation member is broadcasting their peer-to-peer YaPoo RetroCam.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "preset": { "type": "string", "maxLength": 24 },
+        "hasAudio": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "displayName", "preset", "hasAudio", "active", "updatedAt"]
+    },
+    "RtcSignal": {
+      "title": "Ephemeral WebRTC Handshake Signal",
+      "description": "Short-lived SDP offer/answer or ICE candidate exchanged strictly between conversation participants to establish direct peer-to-peer WebRTC media & video links (deleted immediately upon receipt; zero media bytes stored).",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "maxLength": 16 },
+        "payload": { "type": "string", "maxLength": 12000 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["fromUid", "toUid", "kind", "payload", "createdAt"]
     }
   },
   "firestore": {
-    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable only by self or mutually accepted friends." },
-    "/handleDirectory/{handle}": { "schema": "HandleLookup", "description": "Non-listable exact @handle -> UID lookup for private friend requests." },
+    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable only by self, mutually accepted friends, or active DM counterparts." },
+    "/handleDirectory/{handle}": { "schema": "HandleLookup", "description": "Non-listable exact @handle -> UID lookup for private DMs and friend requests." },
     "/userKeys/{uid}": { "schema": "UserKeyBundle", "description": "Non-listable public ML-KEM-768 + ECDH P-256 identity keys." },
     "/friendRequests/{reqId}": { "schema": "FriendRequest", "description": "Pending friend requests with E2EE fingerprints." },
     "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, E2EE-verified friend list entries (including custom nicknames and groups)." },
     "/mutes/{muteId}": { "schema": "ModerationEntry", "description": "Owner-private muted user entries." },
     "/blocks/{blockId}": { "schema": "ModerationEntry", "description": "Owner-private blocked user entries enforced server-side." },
-    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and friend-only 1:1 direct messages." },
+    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and 1:1 direct messages (DM-first supported; non-blocked participants only)." },
     "/conversations/{conversationId}/keyBoxes/{recipientUid}": { "schema": "ConversationKeyBox", "description": "Hybrid PQ wrapped conversation keys." },
     "/conversations/{conversationId}/keyRequests/{uid}": { "schema": "ConversationKeyRequest", "description": "Pending conversation key requests." },
-    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory E2EE messages and BUZZ!!! alerts." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory PQ-E2EE text messages, P2P media metadata cards (zero media bytes), and BUZZ!!! alerts." },
     "/conversations/{conversationId}/typing/{uid}": { "schema": "TypingIndicator", "description": "Real-time typing presence." },
+    "/conversations/{conversationId}/webcamSessions/{uid}": { "schema": "WebcamSession", "description": "Live peer-to-peer YaPoo RetroCam broadcast presence." },
+    "/conversations/{conversationId}/rtcSignals/{signalId}": { "schema": "RtcSignal", "description": "Ephemeral WebRTC SDP/ICE signaling deleted immediately after handshake." },
     "/pushSubscriptions/{subId}": { "schema": "PushSubscription", "description": "Server-owned W3C Web Push device subscriptions (client access denied)." },
     "/serverConfig/{docId}": { "schema": "ServerVapidConfig", "description": "Server-owned VAPID keypair config (client access denied)." }
   }

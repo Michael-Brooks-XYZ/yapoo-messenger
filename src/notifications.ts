@@ -49,7 +49,7 @@ export function isVibrationSupported(): boolean {
 export function vibrateForBuzz(enabled: boolean): boolean {
   if (!enabled || !isVibrationSupported()) return false;
   try {
-    // Classic rhythmic Yahoo! BUZZ!! triple vibration pattern
+    // Classic rhythmic BUZZ!! triple vibration pattern
     return navigator.vibrate([180, 70, 220, 70, 260]);
   } catch {
     return false;

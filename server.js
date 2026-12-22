@@ -271,16 +271,19 @@ app.post('/api/push/notify', async (req, res) => {
     // Respect recipient's server-side block, mute, & relationship rules before pushing
     if (adminDb) {
       try {
-        const [blockSnap, muteSnap, buddySnap, reqSnap] = await Promise.all([
+        const sortedPair = [decoded.uid, recipientUid].sort();
+        const dmId = `dm_${sortedPair[0]}_${sortedPair[1]}`;
+        const [blockSnap, muteSnap, buddySnap, reqSnap, dmSnap] = await Promise.all([
           adminDb.doc(`blocks/${recipientUid}_${decoded.uid}`).get(),
           adminDb.doc(`mutes/${recipientUid}_${decoded.uid}`).get(),
           adminDb.doc(`buddies/${recipientUid}_${decoded.uid}`).get(),
           adminDb.doc(`friendRequests/${decoded.uid}_${recipientUid}`).get(),
+          adminDb.doc(`conversations/${dmId}`).get(),
         ]);
         if (blockSnap.exists || muteSnap.exists) {
           continue;
         }
-        if (!buddySnap.exists && !reqSnap.exists) {
+        if (!buddySnap.exists && !reqSnap.exists && !dmSnap.exists) {
           continue;
         }
       } catch {

@@ -19,6 +19,7 @@ import {
 import {
   Bell,
   BellRing,
+  Download,
   LogOut,
   Monitor,
   Settings,
@@ -75,6 +76,17 @@ import {
   type NotificationSettings,
 } from './notifications';
 import {
+  P2pMediaPeer,
+  parseP2pMediaCard,
+  type P2pConnectionStatus,
+  type P2pMediaMetadataCard,
+} from './p2pMedia';
+import {
+  listConversationLocalP2pMedia,
+  queuePendingP2pTransfer,
+  saveLocalP2pMedia,
+} from './p2pMediaStore';
+import {
   makeDmId,
   resolveFriendDisplay,
   type BlockEntry,
@@ -86,6 +98,7 @@ import {
   type DecryptedChatMessage,
   type FriendRequest,
   type HandleLookup,
+  type MediaPayload,
   type MobileTab,
   type MuteEntry,
   type PresenceStatus,
@@ -93,6 +106,7 @@ import {
   type UserKeyBundle,
   type UserProfile,
   type ViewportPreference,
+  type WebcamSession,
 } from './types';
 import { Avatar } from './components/Avatar';
 import { AcceptFriendModal } from './components/AcceptFriendModal';
@@ -105,10 +119,20 @@ import {
   EditFriendModal,
   EditProfileModal,
   SendFriendRequestModal,
+  StartDmModal,
 } from './components/Modals';
+import {
+  PwaInstallPrompt,
+  isPwaInstalled,
+  shouldAutoShowPwaPrompt,
+  type BeforeInstallPromptEvent,
+} from './components/PwaInstallPrompt';
+import { RetroWebcamModal } from './components/RetroWebcamModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 
 const ENCRYPTED_PLACEHOLDER = '🔒 Encrypted message';
+const P2P_PHOTO_PLACEHOLDER = '📷 P2P Encrypted Photo';
+const P2P_AUDIO_PLACEHOLDER = '🎵 P2P Encrypted Audio';
 const ANIMATIONS_STORAGE_KEY = 'yapoo_animations_enabled_v1';
 
 const DEFAULT_ROOMS = [
@@ -217,12 +241,27 @@ export function App() {
 
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showSendFriendRequest, setShowSendFriendRequest] = useState(false);
+  const [showStartDm, setShowStartDm] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
   const [editingFriend, setEditingFriend] = useState<{
     entry: BuddyEntry;
     profile: UserProfile | null;
   } | null>(null);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
+  const [showWebcamModal, setShowWebcamModal] = useState(false);
+  const [activeWebcamSessions, setActiveWebcamSessions] = useState<WebcamSession[]>([]);
+
+  // Peer-to-Peer E2EE Media state (stored on-device in IndexedDB, transferred via WebRTC DataChannel)
+  const [p2pStatus, setP2pStatus] = useState<P2pConnectionStatus>('idle');
+  const [p2pMediaMap, setP2pMediaMap] = useState<Map<string, MediaPayload>>(new Map());
+  const p2pPeerRef = useRef<P2pMediaPeer | null>(null);
+
+  // PWA Install Pop-up state for non-installed browsers
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [appInstalled, setAppInstalled] = useState<boolean>(() => isPwaInstalled());
+  const [showInstallPopup, setShowInstallPopup] = useState(false);
+  const pwaAutoPromptedRef = useRef(false);
 
   const lastMessageSeenRef = useRef<string | null>(null);
   const convBuzzSeenRef = useRef<Map<string, string>>(new Map());
@@ -253,6 +292,38 @@ export function App() {
 
   const isMobileLayout =
     viewportPref === 'mobile' || (viewportPref === 'auto' && isNarrowViewport);
+
+  // Capture browser's native PWA install prompt & detect installation
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setAppInstalled(true);
+      setDeferredInstallPrompt(null);
+      setShowInstallPopup(false);
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onAppInstalled);
+    };
+  }, []);
+
+  // Gently prompt non-installed users to install PWA shortly after signing in
+  useEffect(() => {
+    if (!user || appInstalled || pwaAutoPromptedRef.current) return;
+    if (!shouldAutoShowPwaPrompt()) return;
+    pwaAutoPromptedRef.current = true;
+    const timer = window.setTimeout(() => {
+      if (!isPwaInstalled()) {
+        setShowInstallPopup(true);
+      }
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [user, appInstalled]);
 
   const showToast = useCallback((text: string, variant: 'default' | 'buzz' = 'default') => {
     setToast({ text, variant });
@@ -959,18 +1030,27 @@ export function App() {
     };
   }, [ensureUserProfileAndKeys, seedDefaultRooms, triggerFullScreenBuzz, resolveSenderLabel]);
 
-  // Subscribe ONLY to individual accepted friends' profiles (no directory!)
+  // Subscribe ONLY to accepted buddies & active DM counterparts' profiles (zero directory!)
   useEffect(() => {
-    if (!user || buddies.length === 0) {
+    if (!user) {
+      setBuddyProfilesMap(new Map());
+      return;
+    }
+    const uidSet = new Set<string>();
+    for (const b of buddies) {
+      if (!blockedUids.has(b.contactUid)) uidSet.add(b.contactUid);
+    }
+    for (const dm of dms) {
+      for (const pid of dm.participantIds) {
+        if (pid !== user.uid && !blockedUids.has(pid)) uidSet.add(pid);
+      }
+    }
+    if (uidSet.size === 0) {
       setBuddyProfilesMap(new Map());
       return;
     }
     const unsubs: Unsubscribe[] = [];
-    const activeContactUids = buddies
-      .map((b) => b.contactUid)
-      .filter((uid) => !blockedUids.has(uid));
-
-    for (const contactUid of activeContactUids) {
+    for (const contactUid of uidSet) {
       const unsub = onSnapshot(
         doc(db, 'profiles', contactUid),
         (snap) => {
@@ -985,7 +1065,7 @@ export function App() {
           });
         },
         () => {
-          // Ignore if contact blocked caller or removed friendship
+          // Ignore if contact blocked caller
         }
       );
       unsubs.push(unsub);
@@ -994,7 +1074,7 @@ export function App() {
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [user, buddies, blockedUids]);
+  }, [user, buddies, dms, blockedUids]);
 
   // Fetch partner's live public key bundle when viewing a DM (for Security modal verification)
   useEffect(() => {
@@ -1247,6 +1327,86 @@ export function App() {
     };
   }, [user, activeConversationId, triggerFullScreenBuzz, resolveSenderLabel]);
 
+  // Peer-to-Peer WebRTC Media DataChannel + On-Device IndexedDB Cache + Webcam Presence
+  const activeConvType = activeConversation?.type || null;
+  const activeDmPartnerUid = useMemo(() => {
+    if (!user || !activeConversation || activeConversation.type !== 'dm') return null;
+    return activeConversation.participantIds.find((id) => id !== user.uid) || null;
+  }, [user, activeConversation]);
+
+  useEffect(() => {
+    if (!user || !activeConversationId) {
+      setP2pMediaMap(new Map());
+      setP2pStatus('idle');
+      setActiveWebcamSessions([]);
+      setShowWebcamModal(false);
+      p2pPeerRef.current?.destroy();
+      p2pPeerRef.current = null;
+      return;
+    }
+
+    let cancelled = false;
+    const convId = activeConversationId;
+
+    // Load cached P2P photos/audio strictly from local IndexedDB
+    listConversationLocalP2pMedia(convId)
+      .then((cached) => {
+        if (!cancelled) setP2pMediaMap(cached);
+      })
+      .catch(() => {});
+
+    // Listen for live Retro Webcam broadcast presence in this conversation
+    const unsubWebcam = onSnapshot(
+      collection(db, 'conversations', convId, 'webcamSessions'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as WebcamSession)
+          .filter((s) => s.active && !blockedUidsRef.current.has(s.uid));
+        setActiveWebcamSessions(list);
+      },
+      () => {
+        // Non-fatal
+      }
+    );
+
+    // Establish 100% Peer-to-Peer WebRTC DataChannel for DM photo/audio transfers
+    let peer: P2pMediaPeer | null = null;
+    if (activeConvType === 'dm' && activeDmPartnerUid) {
+      peer = new P2pMediaPeer({
+        conversationId: convId,
+        myUid: user.uid,
+        partnerUid: activeDmPartnerUid,
+        getCek: () => cekCacheRef.current.get(convId) || null,
+        onStatusChange: (st) => {
+          if (!cancelled) setP2pStatus(st);
+        },
+        onMediaReceived: (mediaId, payload) => {
+          if (!cancelled) {
+            setP2pMediaMap((prev) => {
+              const next = new Map(prev);
+              next.set(mediaId, payload);
+              return next;
+            });
+          }
+        },
+      });
+      p2pPeerRef.current = peer;
+      peer.start();
+    } else {
+      setP2pStatus('idle');
+      p2pPeerRef.current = null;
+    }
+
+    return () => {
+      cancelled = true;
+      unsubWebcam();
+      peer?.destroy();
+      if (p2pPeerRef.current === peer) {
+        p2pPeerRef.current = null;
+      }
+    };
+  }, [user, activeConversationId, activeConvType, activeDmPartnerUid]);
+
   // Decrypt active conversation messages client-side with AES-256-GCM
   useEffect(() => {
     if (!activeConversationId) {
@@ -1278,6 +1438,22 @@ export function App() {
               convId,
               msg.senderId
             );
+            if (msg.kind === 'p2p_media') {
+              const card = parseP2pMediaCard(plain);
+              if (card) {
+                const localPayload = p2pMediaMap.get(card.mediaId) || null;
+                if (!localPayload && p2pPeerRef.current?.isConnected()) {
+                  p2pPeerRef.current.requestMediaFromPeer(card.mediaId);
+                }
+                return {
+                  ...msg,
+                  displayText: card.caption || msg.text,
+                  p2pMediaMeta: card,
+                  mediaPayload: localPayload,
+                  decryptionState: 'decrypted',
+                };
+              }
+            }
             return { ...msg, displayText: plain, decryptionState: 'decrypted' };
           } catch {
             return {
@@ -1296,7 +1472,7 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [rawMessages, activeConversationId, activeCekVersion]);
+  }, [rawMessages, activeConversationId, activeCekVersion, p2pMediaMap, p2pStatus]);
 
   const handleSignInClick = useCallback(async () => {
     if (signingIn) return;
@@ -1717,6 +1893,64 @@ export function App() {
     [user, blockedUids, openConversation, deviceIdentity, writeKeyBoxForRecipient, showToast]
   );
 
+  // Start a Direct Message directly by UID (e.g. from a chat room sender) — user can add to Friends List inside the DM
+  const handleStartDmByUid = useCallback(
+    async (targetUid: string, targetName: string) => {
+      if (!user || targetUid === user.uid) return;
+      const existingProfile = profilesMap.get(targetUid);
+      const stubProfile: UserProfile = existingProfile || {
+        uid: targetUid,
+        displayName: targetName || 'Direct Chat',
+        handle: '',
+        photoURL: '',
+        status: 'offline',
+        statusMessage: '',
+        lastSeenAt: null,
+        createdAt: null,
+      };
+      await handleStartDm(stubProfile);
+    },
+    [user, profilesMap, handleStartDm]
+  );
+
+  // Start a Direct Message directly by exact @handle (zero public directory)
+  const handleStartDmByHandle = useCallback(
+    async (exactHandle: string): Promise<{ ok: boolean; message: string }> => {
+      if (!user || !myProfile) return { ok: false, message: 'Sign in first.' };
+      const cleanHandle = exactHandle.trim().replace(/^@+/, '').toLowerCase();
+      if (!/^[a-z0-9._-]{2,32}$/.test(cleanHandle)) {
+        return { ok: false, message: 'Enter a valid YaPoo ID (@handle).' };
+      }
+      if (cleanHandle === myProfile.handle) {
+        return { ok: false, message: 'That is your own YaPoo ID!' };
+      }
+      const lookupSnap = await getDoc(doc(db, 'handleDirectory', cleanHandle));
+      if (!lookupSnap.exists()) {
+        return {
+          ok: false,
+          message: `No user found with exact ID @${cleanHandle}. Check spelling and try again.`,
+        };
+      }
+      const targetUid = (lookupSnap.data() as HandleLookup).uid;
+      if (targetUid === user.uid) {
+        return { ok: false, message: 'You cannot message yourself.' };
+      }
+      if (blockedUids.has(targetUid)) {
+        return { ok: false, message: 'You blocked this user. Unblock them in Privacy settings first.' };
+      }
+      try {
+        await handleStartDmByUid(targetUid, `@${cleanHandle}`);
+        return { ok: true, message: `Opened encrypted direct message with @${cleanHandle}` };
+      } catch {
+        return {
+          ok: false,
+          message: 'Unable to open direct message (this user may have blocked messages).',
+        };
+      }
+    },
+    [user, myProfile, blockedUids, handleStartDmByUid]
+  );
+
   const handleCreateRoom = useCallback(
     async (name: string, topic: string, icon: string) => {
       if (!user) return;
@@ -1993,6 +2227,144 @@ export function App() {
     [user, activeConversationId, myProfile, allConversationsMap, clearTypingIndicator, showToast]
   );
 
+  const handleSendP2pMedia = useCallback(
+    async (media: MediaPayload) => {
+      if (!user || !activeConversationId) return;
+      const conv = allConversationsMap.get(activeConversationId);
+      if (!conv || conv.type !== 'dm') {
+        showToast('Peer-to-peer photo & media transfer is available inside Direct Messages.');
+        return;
+      }
+      const cek = cekCacheRef.current.get(activeConversationId);
+      if (!cek) {
+        showToast('Waiting for post-quantum encryption key exchange...');
+        return;
+      }
+
+      const otherUid = conv.participantIds.find((id) => id !== user.uid);
+      if (!otherUid) return;
+
+      const mediaId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `p2p-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+
+      // 1. Save media strictly on-device in local IndexedDB (ZERO media bytes on server!)
+      await saveLocalP2pMedia(mediaId, activeConversationId, media);
+      setP2pMediaMap((prev) => {
+        const next = new Map(prev);
+        next.set(mediaId, media);
+        return next;
+      });
+
+      const senderName = Array.from(
+        (myProfile?.displayName || user.displayName || '').trim() || 'YaPoo Member'
+      )
+        .slice(0, 60)
+        .join('');
+      const senderPhoto = (myProfile?.photoURL || user.photoURL || '').slice(0, 500);
+      const placeholder =
+        media.mediaType === 'image' ? P2P_PHOTO_PLACEHOLDER : P2P_AUDIO_PLACEHOLDER;
+
+      // 2. Write ONLY tiny PQ-E2EE metadata card (no image/audio bytes!) to conversation stream
+      const metadataCard: P2pMediaMetadataCard = {
+        p2pMedia: true,
+        mediaId,
+        mediaType: media.mediaType,
+        mimeType: media.mimeType,
+        caption: media.caption,
+        width: media.width,
+        height: media.height,
+        originalBytes: media.originalBytes,
+        optimizedBytes: media.optimizedBytes,
+        fileName: media.fileName,
+      };
+      const encryptedCard = await encryptMessagePayload(
+        cek,
+        JSON.stringify(metadataCard),
+        activeConversationId,
+        user.uid
+      );
+
+      const msgPath = `conversations/${activeConversationId}/messages`;
+      try {
+        const batch = writeBatch(db);
+        const msgRef = doc(collection(db, msgPath));
+        batch.set(msgRef, {
+          senderId: user.uid,
+          senderName,
+          senderPhotoURL: senderPhoto,
+          text: placeholder,
+          kind: 'p2p_media',
+          encrypted: true,
+          ciphertext: encryptedCard.ciphertext,
+          iv: encryptedCard.iv,
+          encryptionAlg: encryptedCard.encryptionAlg,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'conversations', activeConversationId), {
+          lastMessageId: msgRef.id,
+          lastMessageText: placeholder,
+          lastMessageSender: senderName,
+          lastMessageSenderId: user.uid,
+          lastMessageAt: serverTimestamp(),
+        });
+        await batch.commit();
+        playActionSound('outgoingMessage', soundSettingsRef.current);
+
+        // 3. Transfer actual optimized media 100% Peer-to-Peer via WebRTC DataChannel
+        await queuePendingP2pTransfer({
+          mediaId,
+          conversationId: activeConversationId,
+          recipientUid: otherUid,
+          createdAt: Date.now(),
+        });
+        const sentDirect = p2pPeerRef.current
+          ? await p2pPeerRef.current.sendMediaToPeer(mediaId, media)
+          : false;
+        showToast(
+          sentDirect
+            ? 'Sent optimized media 100% peer-to-peer!'
+            : 'Saved on-device — will auto-deliver P2P when friend opens chat'
+        );
+
+        user
+          .getIdToken()
+          .then((token) =>
+            dispatchRemotePush(token, {
+              recipientUids: [otherUid],
+              title: 'YaPoo! Messenger',
+              body: `${senderName} sent an encrypted P2P ${media.mediaType === 'image' ? 'photo' : 'audio clip'}`,
+              tag: msgRef.id,
+              conversationId: activeConversationId,
+              isBuzz: false,
+            })
+          )
+          .catch(() => {});
+      } catch (err) {
+        handleFirestoreError(err, OperationType.CREATE, msgPath);
+      }
+    },
+    [user, activeConversationId, myProfile, allConversationsMap, showToast]
+  );
+
+  const handleRequestP2pMedia = useCallback(
+    (mediaId: string) => {
+      if (p2pPeerRef.current) {
+        p2pPeerRef.current.requestMediaFromPeer(mediaId);
+        showToast('Requested P2P media directly from friend...');
+      }
+    },
+    [showToast]
+  );
+
+  const handleConnectP2p = useCallback(() => {
+    if (p2pPeerRef.current) {
+      void p2pPeerRef.current.connect();
+      showToast('Connecting direct Peer-to-Peer link...');
+    }
+  }, [showToast]);
+
   const handleSendBuzz = useCallback(async () => {
     if (buzzCooldown > 0 || !user || !activeConversationId) return;
     const senderName = Array.from(
@@ -2199,6 +2571,19 @@ export function App() {
               </button>
             </div>
 
+            {!appInstalled && (
+              <button
+                type="button"
+                className="topbar-icon-btn"
+                onClick={() => setShowInstallPopup(true)}
+                title="Install YaPoo! Messenger App (PWA)"
+                aria-label="Install YaPoo Messenger App"
+                id="topbar-install-pwa-btn"
+              >
+                <Download size={16} />
+              </button>
+            )}
+
             <button
               type="button"
               className="topbar-icon-btn"
@@ -2281,6 +2666,7 @@ export function App() {
               soundEnabled={soundSettings.enabled}
               pushEnabled={notificationSettings.pushEnabled}
               animationsEnabled={animationsEnabled}
+              showInstallApp={!appInstalled}
               myKeyFingerprint={deviceIdentity?.keyFingerprint || null}
               onToggleSound={() =>
                 updateSoundSettings({ ...soundSettings, enabled: !soundSettings.enabled })
@@ -2288,6 +2674,7 @@ export function App() {
               onToggleAnimations={toggleAnimations}
               onTestBuzz={() => triggerFullScreenBuzz(undefined, true)}
               onOpenSettings={(tab) => setSettingsModalTab(tab)}
+              onOpenInstallApp={() => setShowInstallPopup(true)}
               onSignOut={handleSignOut}
               onUpdateStatus={handleUpdateStatus}
               onUpdateStatusMessage={handleUpdateStatusMessage}
@@ -2300,6 +2687,7 @@ export function App() {
               onBlockUser={handleBlockUser}
               onRemoveBuddy={handleRemoveBuddy}
               onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
+              onOpenStartDm={() => setShowStartDm(true)}
               onOpenCreateRoom={() => setShowCreateRoom(true)}
               onOpenEditProfile={() => setShowEditProfile(true)}
             />
@@ -2311,6 +2699,8 @@ export function App() {
               myProfile={myProfile}
               profilesMap={profilesMap}
               buddies={buddies}
+              incomingRequests={incomingRequests}
+              outgoingRequests={outgoingRequests}
               mutedUids={mutedUids}
               blockedUids={blockedUids}
               openTabs={openTabs}
@@ -2321,10 +2711,18 @@ export function App() {
               buzzCooldownSeconds={buzzCooldown}
               hasEncryptionKey={hasActiveCek}
               isSyncingKey={isSyncingKey}
+              p2pStatus={p2pStatus}
+              partnerWebcamActive={Boolean(
+                activeDmPartnerUid &&
+                  activeWebcamSessions.some((s) => s.uid === activeDmPartnerUid && s.active)
+              )}
               onSelectTab={openConversation}
               onCloseTab={closeTab}
               onMobileBack={() => setMobileShowingChat(false)}
               onSendMessage={handleSendMessage}
+              onSendP2pMedia={handleSendP2pMedia}
+              onRequestP2pMedia={handleRequestP2pMedia}
+              onConnectP2p={handleConnectP2p}
               onSendBuzz={handleSendBuzz}
               onDeleteMessage={handleDeleteMessage}
               onDeleteRoom={handleDeleteRoom}
@@ -2334,11 +2732,15 @@ export function App() {
               }}
               onOpenCreateRoom={() => setShowCreateRoom(true)}
               onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
+              onOpenStartDm={() => setShowStartDm(true)}
+              onStartDmByUid={handleStartDmByUid}
               onSendFriendRequestByUid={handleSendFriendRequestByUid}
+              onReviewFriendRequest={handleOpenReviewFriendRequest}
               onEditFriend={(entry, profile) => setEditingFriend({ entry, profile })}
               onToggleMuteUser={handleToggleMuteUser}
               onBlockUser={handleBlockUser}
               onOpenSecuritySettings={() => setSettingsModalTab('security')}
+              onOpenWebcam={() => setShowWebcamModal(true)}
             />
           )}
         </div>
@@ -2435,6 +2837,14 @@ export function App() {
         />
       )}
 
+      {showStartDm && myProfile && (
+        <StartDmModal
+          myHandle={myProfile.handle}
+          onClose={() => setShowStartDm(false)}
+          onStartDmByHandle={handleStartDmByHandle}
+        />
+      )}
+
       {showEditProfile && myProfile && (
         <EditProfileModal
           profile={myProfile}
@@ -2454,6 +2864,43 @@ export function App() {
           currentGroup={editingFriend.entry.group || 'Friends'}
           onClose={() => setEditingFriend(null)}
           onSave={handleSaveFriendDetails}
+        />
+      )}
+
+      {showWebcamModal && activeConversation && activeConversation.type === 'dm' && (
+        <RetroWebcamModal
+          conversationId={activeConversation.id}
+          myUid={user.uid}
+          myDisplayName={myProfile?.displayName || user.displayName || 'YaPoo Member'}
+          partnerUid={activeDmPartnerUid}
+          partnerName={
+            activeDmPartnerUid
+              ? resolveSenderLabel(
+                  activeDmPartnerUid,
+                  activeConversation.ownerId === user.uid ? activeConversation.name : 'Friend'
+                )
+              : 'Friend'
+          }
+          partnerSession={
+            activeDmPartnerUid
+              ? activeWebcamSessions.find((s) => s.uid === activeDmPartnerUid && s.active) || null
+              : null
+          }
+          canSendSnapshot={hasActiveCek}
+          onSendSnapshot={handleSendP2pMedia}
+          onClose={() => setShowWebcamModal(false)}
+        />
+      )}
+
+      {showInstallPopup && !appInstalled && (
+        <PwaInstallPrompt
+          deferredPrompt={deferredInstallPrompt}
+          onInstalled={() => {
+            setAppInstalled(true);
+            setShowInstallPopup(false);
+            showToast('YaPoo! Messenger installed!');
+          }}
+          onClose={() => setShowInstallPopup(false)}
         />
       )}
     </div>

@@ -8,6 +8,9 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(self.clients.claim());
 });
 
+// Minimal network pass-through handler required by browsers for PWA installability
+self.addEventListener('fetch', () => {});
+
 self.addEventListener('push', (event) => {
   let payload = {
     title: 'YaPoo! Messenger',

@@ -457,3 +457,98 @@ export function EditFriendModal({
   );
 }
 
+interface StartDmModalProps {
+  myHandle: string;
+  onClose: () => void;
+  onStartDmByHandle: (exactHandle: string) => Promise<{ ok: boolean; message: string }>;
+}
+
+export function StartDmModal({
+  myHandle,
+  onClose,
+  onStartDmByHandle,
+}: StartDmModalProps) {
+  const [handleInput, setHandleInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = handleInput.trim().replace(/^@+/, '').toLowerCase();
+    if (!/^[a-z0-9._-]{2,32}$/.test(cleaned) || busy) {
+      setError('Enter a valid YaPoo ID (2–32 letters, numbers, dots, _ or -).');
+      return;
+    }
+    setError('');
+    setBusy(true);
+    try {
+      const res = await onStartDmByHandle(cleaned);
+      if (res.ok) {
+        onClose();
+      } else {
+        setError(res.message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Start Direct Message"
+    >
+      <div className="modal-card">
+        <div className="modal-header">
+          <h3 className="modal-title">Start Direct Message</h3>
+          <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+
+        <p className="settings-row-sub" style={{ margin: '0 0 12px', lineHeight: 1.5 }}>
+          Message someone privately using their exact <strong>@handle</strong> — you can add them
+          to your Friends List right inside the DM afterwards. Your own ID is{' '}
+          <code>@{myHandle}</code>.
+        </p>
+
+        <form onSubmit={handleSubmit}>
+          <div className="field-group">
+            <label className="field-label" htmlFor="dm-target-handle">
+              Recipient&apos;s Exact YaPoo ID (@handle)
+            </label>
+            <input
+              id="dm-target-handle"
+              className="field-input"
+              maxLength={33}
+              required
+              autoFocus
+              placeholder="e.g. alex_9f2a"
+              value={handleInput}
+              onChange={(e) => setHandleInput(e.target.value)}
+            />
+          </div>
+
+          {error && (
+            <p role="alert" style={{ color: 'var(--buzz)', fontSize: '0.8rem', margin: '4px 0 0' }}>
+              {error}
+            </p>
+          )}
+
+          <div className="modal-actions">
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-btn" disabled={busy} id="submit-start-dm-btn">
+              {busy ? 'Opening Chat...' : 'Open Direct Message'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+

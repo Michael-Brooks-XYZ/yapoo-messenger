@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   LogOut,
   MessageSquarePlus,
   Pencil,
@@ -56,11 +57,13 @@ interface BuddySidebarProps {
   soundEnabled: boolean;
   pushEnabled: boolean;
   animationsEnabled: boolean;
+  showInstallApp: boolean;
   myKeyFingerprint: string | null;
   onToggleSound: () => void;
   onToggleAnimations: (enabled: boolean) => void;
   onTestBuzz: () => void;
   onOpenSettings: (tab: SettingsTab) => void;
+  onOpenInstallApp: () => void;
   onSignOut: () => void;
   onUpdateStatus: (status: PresenceStatus) => void;
   onUpdateStatusMessage: (msg: string) => void;
@@ -73,6 +76,7 @@ interface BuddySidebarProps {
   onBlockUser: (targetUid: string, targetName: string) => void;
   onRemoveBuddy: (buddyId: string) => void;
   onOpenSendFriendRequest: () => void;
+  onOpenStartDm: () => void;
   onOpenCreateRoom: () => void;
   onOpenEditProfile: () => void;
 }
@@ -95,11 +99,13 @@ export function BuddySidebar({
   soundEnabled,
   pushEnabled,
   animationsEnabled,
+  showInstallApp,
   myKeyFingerprint,
   onToggleSound,
   onToggleAnimations,
   onTestBuzz,
   onOpenSettings,
+  onOpenInstallApp,
   onSignOut,
   onUpdateStatus,
   onUpdateStatusMessage,
@@ -112,6 +118,7 @@ export function BuddySidebar({
   onBlockUser,
   onRemoveBuddy,
   onOpenSendFriendRequest,
+  onOpenStartDm,
   onOpenCreateRoom,
   onOpenEditProfile,
 }: BuddySidebarProps) {
@@ -276,6 +283,26 @@ export function BuddySidebar({
         )}
 
         <div className="mobile-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          {showInstallApp && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Install YaPoo! App</div>
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                  Add to Home Screen for full-screen &amp; push alerts
+                </div>
+              </div>
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ padding: '6px 12px', fontSize: '0.76rem' }}
+                onClick={onOpenInstallApp}
+                id="mobile-install-pwa-btn"
+              >
+                <Download size={13} /> Install
+              </button>
+            </div>
+          )}
+
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div>
               <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Push &amp; Lock-Screen Alerts</div>
@@ -675,22 +702,33 @@ export function BuddySidebar({
         {/* Direct Messages */}
         {showDmsSection && (
           <div className="group-block">
-            <button
-              type="button"
-              className="group-header"
-              onClick={() => toggleGroup('dms')}
-            >
-              <span className="group-header-left">
+            <div className="group-header">
+              <button
+                type="button"
+                className="group-header-left"
+                style={{ border: 'none', background: 'transparent', padding: 0 }}
+                onClick={() => toggleGroup('dms')}
+              >
                 {openGroups.dms ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                Direct Messages
+                <span>Direct Messages</span>
                 <span className="group-count">{sortedDms.length}</span>
-              </span>
-            </button>
+              </button>
+              <button
+                type="button"
+                className="group-add-btn"
+                onClick={onOpenStartDm}
+                title="Start a new Direct Message by @handle"
+                id="sidebar-new-dm-btn"
+              >
+                <Plus size={12} /> New DM
+              </button>
+            </div>
             {openGroups.dms && (
               <div>
                 {sortedDms.length === 0 ? (
                   <div className="empty-group-hint">
-                    No direct messages yet. Add a friend by @handle to start a verified 1-on-1 chat.
+                    No direct messages yet. Click <strong>New DM</strong> to message by @handle,
+                    or click a member in a chat room.
                   </div>
                 ) : (
                   sortedDms.map((dm) => {
@@ -740,6 +778,14 @@ export function BuddySidebar({
                                   }}
                                 >
                                   {info.screenName}
+                                </span>
+                              )}
+                              {!buddy && (
+                                <span
+                                  className="dm-stranger-pill"
+                                  title="Not on your Friends List yet — open chat to add"
+                                >
+                                  DM
                                 </span>
                               )}
                               {isMuted && <BellOff size={11} color="var(--text-muted)" />}

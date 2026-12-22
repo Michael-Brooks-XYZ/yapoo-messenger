@@ -4,18 +4,26 @@ import {
   Ban,
   BellOff,
   BellRing,
+  Download,
+  ImagePlus,
   Lock,
+  MessageSquare,
   MessageSquarePlus,
   Pencil,
+  Radio,
+  RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Smile,
   Trash2,
   UserPlus,
+  Video,
   X,
 } from 'lucide-react';
 import { CLASSIC_EMOTICONS, parseEmoticons } from '../emoticons';
+import { formatBytes, optimizeMediaFile, type ImageOptimizeQuality } from '../media';
+import type { P2pConnectionStatus } from '../p2pMedia';
 import {
   STATUS_META,
   formatShortTime,
@@ -24,6 +32,8 @@ import {
   type BuddyEntry,
   type Conversation,
   type DecryptedChatMessage,
+  type FriendRequest,
+  type MediaPayload,
   type TypingUser,
   type UserProfile,
 } from '../types';
@@ -34,6 +44,8 @@ interface ChatStageProps {
   myProfile: UserProfile | null;
   profilesMap: Map<string, UserProfile>;
   buddies: BuddyEntry[];
+  incomingRequests: FriendRequest[];
+  outgoingRequests: FriendRequest[];
   mutedUids: Set<string>;
   blockedUids: Set<string>;
   openTabs: Conversation[];
@@ -44,10 +56,15 @@ interface ChatStageProps {
   buzzCooldownSeconds: number;
   hasEncryptionKey: boolean;
   isSyncingKey: boolean;
+  p2pStatus: P2pConnectionStatus;
+  partnerWebcamActive: boolean;
   onSelectTab: (conversationId: string) => void;
   onCloseTab: (conversationId: string) => void;
   onMobileBack: () => void;
   onSendMessage: (text: string) => Promise<void>;
+  onSendP2pMedia: (media: MediaPayload) => Promise<void>;
+  onRequestP2pMedia: (mediaId: string) => void;
+  onConnectP2p: () => void;
   onSendBuzz: () => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   onDeleteRoom: (conversationId: string) => Promise<void>;
@@ -55,11 +72,15 @@ interface ChatStageProps {
   onOpenFirstRoom: () => void;
   onOpenCreateRoom: () => void;
   onOpenSendFriendRequest: () => void;
+  onOpenStartDm: () => void;
+  onStartDmByUid: (targetUid: string, targetName: string) => Promise<void>;
   onSendFriendRequestByUid: (targetUid: string, targetName: string) => Promise<void>;
+  onReviewFriendRequest: (req: FriendRequest) => void;
   onEditFriend: (entry: BuddyEntry, profile: UserProfile | null) => void;
   onToggleMuteUser: (targetUid: string, targetName: string) => void;
   onBlockUser: (targetUid: string, targetName: string) => void;
   onOpenSecuritySettings: () => void;
+  onOpenWebcam: () => void;
 }
 
 export function ChatStage({
@@ -67,6 +88,8 @@ export function ChatStage({
   myProfile,
   profilesMap,
   buddies,
+  incomingRequests,
+  outgoingRequests,
   mutedUids,
   blockedUids,
   openTabs,
@@ -77,10 +100,15 @@ export function ChatStage({
   buzzCooldownSeconds,
   hasEncryptionKey,
   isSyncingKey,
+  p2pStatus,
+  partnerWebcamActive,
   onSelectTab,
   onCloseTab,
   onMobileBack,
   onSendMessage,
+  onSendP2pMedia,
+  onRequestP2pMedia,
+  onConnectP2p,
   onSendBuzz,
   onDeleteMessage,
   onDeleteRoom,
@@ -88,11 +116,15 @@ export function ChatStage({
   onOpenFirstRoom,
   onOpenCreateRoom,
   onOpenSendFriendRequest,
+  onOpenStartDm,
+  onStartDmByUid,
   onSendFriendRequestByUid,
+  onReviewFriendRequest,
   onEditFriend,
   onToggleMuteUser,
   onBlockUser,
   onOpenSecuritySettings,
+  onOpenWebcam,
 }: ChatStageProps) {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -102,8 +134,18 @@ export function ChatStage({
     uid: string;
     name: string;
   } | null>(null);
+
+  // P2P Optimized Photo/Media attachment state
+  const [rawSelectedFile, setRawSelectedFile] = useState<File | null>(null);
+  const [qualityMode, setQualityMode] = useState<ImageOptimizeQuality>('balanced');
+  const [pendingMedia, setPendingMedia] = useState<MediaPayload | null>(null);
+  const [optimizingMedia, setOptimizingMedia] = useState(false);
+  const [mediaError, setMediaError] = useState('');
+  const [lightboxMedia, setLightboxMedia] = useState<MediaPayload | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const mediaInputRef = useRef<HTMLInputElement | null>(null);
 
   const buddyUids = new Set(buddies.map((b) => b.contactUid));
   const visibleMessages = messages.filter((m) => !blockedUids.has(m.senderId));
@@ -115,6 +157,9 @@ export function ChatStage({
   useEffect(() => {
     setShowEmoticons(false);
     setSenderMenu(null);
+    setRawSelectedFile(null);
+    setPendingMedia(null);
+    setMediaError('');
   }, [activeConversation?.id]);
 
   const getConversationMeta = (conv: Conversation) => {
@@ -160,9 +205,51 @@ export function ChatStage({
     };
   };
 
+  const prepareMediaFile = async (file: File, mode: ImageOptimizeQuality) => {
+    setMediaError('');
+    setOptimizingMedia(true);
+    setRawSelectedFile(file);
+    try {
+      const optimized = await optimizeMediaFile(file, mode, draft);
+      setPendingMedia(optimized);
+    } catch (err) {
+      setPendingMedia(null);
+      setRawSelectedFile(null);
+      setMediaError(err instanceof Error ? err.message : 'Unable to optimize this media file.');
+    } finally {
+      setOptimizingMedia(false);
+    }
+  };
+
+  const handleToggleQuality = async (nextMode: ImageOptimizeQuality) => {
+    setQualityMode(nextMode);
+    if (rawSelectedFile && rawSelectedFile.type.startsWith('image/')) {
+      await prepareMediaFile(rawSelectedFile, nextMode);
+    }
+  };
+
   const handleSubmit = async () => {
+    if (sending || !hasEncryptionKey) return;
+    if (pendingMedia) {
+      setSending(true);
+      try {
+        await onSendP2pMedia({
+          ...pendingMedia,
+          caption: Array.from(draft.trim()).slice(0, 240).join(''),
+        });
+        setPendingMedia(null);
+        setRawSelectedFile(null);
+        setDraft('');
+        setShowEmoticons(false);
+      } finally {
+        setSending(false);
+        inputRef.current?.focus();
+      }
+      return;
+    }
+
     const trimmed = draft.trim();
-    if (!trimmed || sending || !hasEncryptionKey) return;
+    if (!trimmed) return;
     setSending(true);
     try {
       await onSendMessage(trimmed);
@@ -188,19 +275,28 @@ export function ChatStage({
           Welcome back, {myProfile?.displayName || 'friend'}!
         </h2>
         <p className="welcome-sub">
-          Your account is private and hidden from any public directory. Share your{' '}
-          <code>@{myProfile?.handle || 'handle'}</code> with people you trust, verify E2EE codes
-          when accepting friend requests, or join a chat room.
+          Private, post-quantum encrypted messaging with 100% peer-to-peer photos and retro
+          low-quality webcam chat. Share your <code>@{myProfile?.handle || 'handle'}</code> to
+          start a DM or add friends.
         </p>
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
           <button
             type="button"
             className="welcome-cta"
+            onClick={onOpenStartDm}
+            id="welcome-start-dm-btn"
+          >
+            <MessageSquare size={16} /> New Direct Message
+          </button>
+          <button
+            type="button"
+            className="ghost-btn"
             onClick={onOpenSendFriendRequest}
+            style={{ padding: '11px 18px', borderRadius: '999px' }}
             id="welcome-add-friend-btn"
           >
-            <UserPlus size={16} /> Send Friend Request
+            <UserPlus size={16} /> Add Friend
           </button>
           <button
             type="button"
@@ -223,21 +319,21 @@ export function ChatStage({
 
         <div className="feature-strip">
           <div className="feature-item">
-            <h3 className="feature-item-title">Post-Quantum E2EE</h3>
+            <h3 className="feature-item-title">100% Peer-to-Peer Media</h3>
             <p className="feature-item-desc">
-              Hybrid ML-KEM-768 + ECDH P-256 + AES-256-GCM encryption with friend-acceptance code verification.
+              Photos are auto-optimized (EXIF-stripped WebP) and transferred directly device-to-device with PQ-E2EE—zero media on servers.
             </p>
           </div>
           <div className="feature-item">
-            <h3 className="feature-item-title">Private &amp; Controlled</h3>
+            <h3 className="feature-item-title">YaPoo! RetroCam</h3>
             <p className="feature-item-desc">
-              No public user directory. Send friend requests by exact @handle, mute notifications, or block users.
+              Direct peer-to-peer early-2000s low-res webcam chat with CRT scanlines, silent/mic modes, and instant chat snapshots.
             </p>
           </div>
           <div className="feature-item">
-            <h3 className="feature-item-title">Custom MP3s &amp; BUZZ!!</h3>
+            <h3 className="feature-item-title">Post-Quantum Private</h3>
             <p className="feature-item-desc">
-              Upload your own MP3 alerts, test sounds &amp; full-screen buzz shakes, or disable animations anytime.
+              ML-KEM-768 + ECDH P-256 + AES-256-GCM encryption, zero public directory, and one-click Add Friend from any DM.
             </p>
           </div>
         </div>
@@ -246,9 +342,26 @@ export function ChatStage({
   }
 
   const meta = getConversationMeta(activeConversation);
+  const isDm = activeConversation.type === 'dm';
   const canDeleteRoom =
     activeConversation.type === 'room' && activeConversation.ownerId === myProfile?.uid;
   const isDmPartnerMuted = Boolean(meta.partnerUid && mutedUids.has(meta.partnerUid));
+
+  const incomingReqFromPartner = meta.partnerUid
+    ? incomingRequests.find((r) => r.fromUid === meta.partnerUid) || null
+    : null;
+  const outgoingReqToPartner = meta.partnerUid
+    ? outgoingRequests.find((r) => r.toUid === meta.partnerUid) || null
+    : null;
+  const isNotFriendYet = Boolean(isDm && meta.partnerUid && !meta.buddyEntry);
+
+  const savingsPct =
+    pendingMedia && pendingMedia.originalBytes > 0
+      ? Math.max(
+          0,
+          Math.round((1 - pendingMedia.optimizedBytes / pendingMedia.originalBytes) * 100)
+        )
+      : 0;
 
   return (
     <main className="chat-stage" aria-label={`Chat: ${meta.title}`}>
@@ -268,23 +381,22 @@ export function ChatStage({
                 onClick={() => onSelectTab(tab.id)}
               >
                 {tabMeta.icon ? (
-                  <span aria-hidden="true">{tabMeta.icon}</span>
+                  <span>{tabMeta.icon}</span>
                 ) : (
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: '50%',
-                      backgroundColor:
-                        tabMeta.partner && isProfileOnline(tabMeta.partner)
-                          ? STATUS_META[tabMeta.partner.status].color
-                          : 'var(--offline)',
-                      flexShrink: 0,
-                    }}
+                  <Avatar
+                    name={tabMeta.title}
+                    photoURL={tabMeta.partner?.photoURL}
+                    status={
+                      tabMeta.partner && isProfileOnline(tabMeta.partner)
+                        ? tabMeta.partner.status
+                        : 'offline'
+                    }
+                    showStatus
+                    size="xs"
                   />
                 )}
-                <span className="im-tab-title">{tabMeta.title}</span>
-                {unread > 0 && <span className="unread-pill">{unread}</span>}
+                <span className="im-tab-label">{tabMeta.title}</span>
+                {unread > 0 && !isActive && <span className="unread-pill">{unread}</span>}
                 <button
                   type="button"
                   className="im-tab-close"
@@ -302,20 +414,22 @@ export function ChatStage({
         </div>
       )}
 
-      {/* Conversation Header */}
+      {/* Active Conversation Header */}
       <header className="chat-header">
         <div className="chat-header-left">
-          <button
-            type="button"
-            className="mobile-back-btn"
-            onClick={onMobileBack}
-            aria-label="Back to chats"
-            id="mobile-chat-back-btn"
-          >
-            <ArrowLeft size={18} />
-          </button>
+          {isMobileLayout && (
+            <button
+              type="button"
+              className="mobile-back-btn"
+              onClick={onMobileBack}
+              aria-label="Back to list"
+              id="mobile-back-btn"
+            >
+              <ArrowLeft size={18} />
+            </button>
+          )}
           {meta.icon ? (
-            <span className="room-badge" aria-hidden="true">
+            <span className="room-icon-badge" style={{ width: 38, height: 38, fontSize: '1.15rem' }}>
               {meta.icon}
             </span>
           ) : (
@@ -323,16 +437,14 @@ export function ChatStage({
               name={meta.title}
               photoURL={meta.partner?.photoURL}
               status={
-                meta.partner && isProfileOnline(meta.partner)
-                  ? meta.partner.status
-                  : 'offline'
+                meta.partner && isProfileOnline(meta.partner) ? meta.partner.status : 'offline'
               }
               showStatus
               size="sm"
             />
           )}
-          <div className="chat-header-info">
-            <div className="chat-header-title-row">
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               <h2 className="chat-header-title">{meta.title}</h2>
               {meta.buddyEntry && (
                 <button
@@ -368,19 +480,59 @@ export function ChatStage({
                       : 'Key Needed'}
                 </span>
               </button>
+              {isDm && (
+                <button
+                  type="button"
+                  className={`p2p-status-pill ${p2pStatus}`}
+                  onClick={onConnectP2p}
+                  title={
+                    p2pStatus === 'connected'
+                      ? 'Direct Peer-to-Peer link active for photos & media (zero server storage)'
+                      : 'Click to establish direct Peer-to-Peer link with your friend'
+                  }
+                  id="dm-p2p-status-btn"
+                >
+                  <Radio size={11} />
+                  <span>
+                    {p2pStatus === 'connected'
+                      ? 'P2P Direct'
+                      : p2pStatus === 'connecting'
+                        ? 'P2P Linking...'
+                        : 'P2P Ready'}
+                  </span>
+                </button>
+              )}
             </div>
             <div className="chat-header-sub">{meta.subtitle}</div>
           </div>
         </div>
 
         <div className="chat-header-actions">
-          {meta.partnerUid && (
+          {isDm && meta.partnerUid && (
             <>
+              <button
+                type="button"
+                className={`ghost-btn ${partnerWebcamActive ? 'webcam-live-btn' : ''}`}
+                onClick={onOpenWebcam}
+                title={
+                  partnerWebcamActive
+                    ? `${meta.title} is broadcasting YaPoo! RetroCam — click to watch or join!`
+                    : 'Start Retro Low-Quality YaPoo! RetroCam Video Chat (100% P2P)'
+                }
+                id="dm-webcam-btn"
+              >
+                <Video size={14} />
+                {!isMobileLayout && <span>{partnerWebcamActive ? 'Cam LIVE!' : 'Webcam'}</span>}
+              </button>
               <button
                 type="button"
                 className="ghost-btn"
                 onClick={() => onToggleMuteUser(meta.partnerUid!, meta.title)}
-                title={isDmPartnerMuted ? 'Unmute notifications from this friend' : 'Mute notifications from this friend'}
+                title={
+                  isDmPartnerMuted
+                    ? 'Unmute notifications from this user'
+                    : 'Mute notifications from this user'
+                }
                 id="dm-mute-btn"
               >
                 <BellOff size={14} color={isDmPartnerMuted ? 'var(--brand)' : undefined} />
@@ -404,7 +556,7 @@ export function ChatStage({
             className="buzz-btn"
             onClick={onSendBuzz}
             disabled={buzzCooldownSeconds > 0}
-            title="Send a classic BUZZ!! to shake screens"
+            title="Send a classic BUZZ!! to shake screens & vibrate"
             id="send-buzz-btn"
           >
             <BellRing size={14} />
@@ -423,6 +575,46 @@ export function ChatStage({
         </div>
       </header>
 
+      {/* DM-First → Add to Friends List Banner */}
+      {isNotFriendYet && meta.partnerUid && (
+        <div className="dm-add-friend-banner" role="region" aria-label="Add friend option">
+          <div className="dm-add-friend-text">
+            <UserPlus size={15} color="var(--brand)" />
+            <span>
+              <strong>{meta.title}</strong> is not on your Friends List yet.
+              {incomingReqFromPartner
+                ? ' They sent you a friend request — confirm E2EE codes to accept!'
+                : ' Add them to verify E2EE codes, set a custom nickname, and see them in your Buddy List.'}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            {incomingReqFromPartner ? (
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ padding: '6px 12px', fontSize: '0.76rem' }}
+                onClick={() => onReviewFriendRequest(incomingReqFromPartner)}
+                id="dm-accept-friend-btn"
+              >
+                <ShieldCheck size={13} /> Accept &amp; Verify E2EE
+              </button>
+            ) : outgoingReqToPartner ? (
+              <span className="dm-pending-friend-pill">Friend Request Sent</span>
+            ) : (
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ padding: '6px 12px', fontSize: '0.76rem' }}
+                onClick={() => void onSendFriendRequestByUid(meta.partnerUid!, meta.title)}
+                id="dm-add-friend-btn"
+              >
+                <UserPlus size={13} /> Add to Friends List
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Real-Time Message Stream */}
       <div className="messages-scroll" role="log" aria-live="polite">
         {!hasEncryptionKey && (
@@ -438,8 +630,8 @@ export function ChatStage({
             }}
           >
             <strong>Post-Quantum Key Exchange Pending:</strong> Your device requested the
-            ML-KEM-768 room key. As soon as an existing room member is online (or if you restore
-            your key backup in Settings), messages will unlock automatically.
+            ML-KEM-768 room key. As soon as an existing member is online (or if you restore your
+            key backup in Settings), messages will unlock automatically.
           </div>
         )}
 
@@ -448,7 +640,7 @@ export function ChatStage({
             style={{
               margin: 'auto',
               textAlign: 'center',
-              maxWidth: 360,
+              maxWidth: 380,
               color: 'var(--text-muted)',
               fontSize: '0.86rem',
             }}
@@ -458,14 +650,18 @@ export function ChatStage({
               Post-Quantum Encrypted Chat in {meta.title}
             </strong>
             <p style={{ margin: '6px 0 0' }}>
-              Every message is encrypted on your device with ML-KEM-768 + AES-256-GCM. Try{' '}
-              <code>:)</code>, <code>:D</code>, <code>&lt;3</code>, or hit <strong>BUZZ!!</strong>.
+              Messages are encrypted on-device with ML-KEM-768 + AES-256-GCM.
+              {isDm
+                ? ' Send P2P photos, launch YaPoo! RetroCam, or hit BUZZ!!'
+                : ' Try :), :D, <3, or click any member to Direct Message or Add Friend.'}
             </p>
           </div>
         ) : (
           visibleMessages.map((msg) => {
             const isMine = msg.senderId === myProfile?.uid;
-            const senderBuddy = isMine ? null : buddies.find((b) => b.contactUid === msg.senderId) || null;
+            const senderBuddy = isMine
+              ? null
+              : buddies.find((b) => b.contactUid === msg.senderId) || null;
             const senderProfile = profilesMap.get(msg.senderId) || null;
             const senderDisplay = isMine
               ? myProfile?.displayName || msg.senderName
@@ -490,7 +686,11 @@ export function ChatStage({
 
             return (
               <div key={msg.id} className={`message-row ${isMine ? 'mine' : ''}`}>
-                <Avatar name={senderDisplay} photoURL={senderProfile?.photoURL || msg.senderPhotoURL} size="xs" />
+                <Avatar
+                  name={senderDisplay}
+                  photoURL={senderProfile?.photoURL || msg.senderPhotoURL}
+                  size="xs"
+                />
                 <div className="message-bubble">
                   <div className="message-meta">
                     {!isMine ? (
@@ -504,7 +704,7 @@ export function ChatStage({
                               : { msgId: msg.id, uid: msg.senderId, name: senderDisplay }
                           )
                         }
-                        title="Friend request, mute, or block user"
+                        title="Direct message, add friend, mute, or block user"
                       >
                         {senderDisplay}
                       </button>
@@ -524,16 +724,28 @@ export function ChatStage({
 
                   {menuOpen && (
                     <div className="sender-popover" role="menu">
+                      {!isDm && (
+                        <button
+                          type="button"
+                          className="sender-popover-item"
+                          onClick={async () => {
+                            setSenderMenu(null);
+                            await onStartDmByUid(msg.senderId, senderDisplay);
+                          }}
+                        >
+                          <MessageSquare size={12} /> Direct Message
+                        </button>
+                      )}
                       {!isSenderFriend && (
                         <button
                           type="button"
                           className="sender-popover-item"
                           onClick={async () => {
                             setSenderMenu(null);
-                            await onSendFriendRequestByUid(msg.senderId, msg.senderName);
+                            await onSendFriendRequestByUid(msg.senderId, senderDisplay);
                           }}
                         >
-                          <UserPlus size={12} /> Send Friend Request
+                          <UserPlus size={12} /> Add to Friends List
                         </button>
                       )}
                       <button
@@ -541,7 +753,7 @@ export function ChatStage({
                         className="sender-popover-item"
                         onClick={() => {
                           setSenderMenu(null);
-                          onToggleMuteUser(msg.senderId, msg.senderName);
+                          onToggleMuteUser(msg.senderId, senderDisplay);
                         }}
                       >
                         <BellOff size={12} /> {isSenderMuted ? 'Unmute User' : 'Mute User'}
@@ -551,7 +763,7 @@ export function ChatStage({
                         className="sender-popover-item danger"
                         onClick={() => {
                           setSenderMenu(null);
-                          onBlockUser(msg.senderId, msg.senderName);
+                          onBlockUser(msg.senderId, senderDisplay);
                         }}
                       >
                         <Ban size={12} /> Block User
@@ -559,21 +771,102 @@ export function ChatStage({
                     </div>
                   )}
 
-                  <div
-                    className={`message-body ${
-                      msg.decryptionState === 'locked' ? 'locked-body' : ''
-                    }`}
-                  >
-                    {segments.map((seg, idx) =>
-                      seg.type === 'emoticon' ? (
-                        <span key={idx} className="emoticon-token" title={seg.label}>
-                          {seg.value}
-                        </span>
+                  {/* Peer-to-Peer Encrypted Media Bubble */}
+                  {msg.kind === 'p2p_media' && msg.p2pMediaMeta ? (
+                    <div className="p2p-media-bubble">
+                      {msg.mediaPayload ? (
+                        msg.mediaPayload.mediaType === 'image' ? (
+                          <button
+                            type="button"
+                            className="p2p-photo-thumb-btn"
+                            onClick={() => setLightboxMedia(msg.mediaPayload!)}
+                            title="Click to view full-size photo"
+                          >
+                            <img
+                              src={msg.mediaPayload.dataUrl}
+                              alt={msg.mediaPayload.caption || 'Encrypted P2P photo'}
+                              className="p2p-photo-thumb"
+                            />
+                          </button>
+                        ) : (
+                          <div className="p2p-audio-box">
+                            <audio
+                              controls
+                              src={msg.mediaPayload.dataUrl}
+                              style={{ width: '100%', height: 34 }}
+                            />
+                            {msg.mediaPayload.fileName && (
+                              <div className="p2p-media-stats">{msg.mediaPayload.fileName}</div>
+                            )}
+                          </div>
+                        )
                       ) : (
-                        <span key={idx}>{seg.value}</span>
-                      )
-                    )}
-                  </div>
+                        <div className="p2p-media-pending-card">
+                          <div style={{ fontSize: '0.8rem', fontWeight: 700 }}>
+                            {msg.p2pMediaMeta.mediaType === 'image'
+                              ? '📷 Peer-to-Peer Photo'
+                              : '🎵 Peer-to-Peer Audio'}{' '}
+                            ({formatBytes(msg.p2pMediaMeta.optimizedBytes)})
+                          </div>
+                          <div className="p2p-media-stats">
+                            Stored device-to-device only (never on server).
+                          </div>
+                          {isDm && (
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              style={{ marginTop: 6, padding: '4px 9px', fontSize: '0.72rem' }}
+                              onClick={() => onRequestP2pMedia(msg.p2pMediaMeta!.mediaId)}
+                            >
+                              <RefreshCw size={11} /> Fetch via P2P
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {msg.p2pMediaMeta.caption && (
+                        <div className="message-body" style={{ marginTop: 6 }}>
+                          {parseEmoticons(msg.p2pMediaMeta.caption).map((seg, idx) =>
+                            seg.type === 'emoticon' ? (
+                              <span key={idx} className="emoticon-token" title={seg.label}>
+                                {seg.value}
+                              </span>
+                            ) : (
+                              <span key={idx}>{seg.value}</span>
+                            )
+                          )}
+                        </div>
+                      )}
+
+                      <div className="p2p-media-stats">
+                        P2P Direct · {formatBytes(msg.p2pMediaMeta.optimizedBytes)}
+                        {msg.p2pMediaMeta.originalBytes > msg.p2pMediaMeta.optimizedBytes
+                          ? ` (saved ${Math.round(
+                              (1 -
+                                msg.p2pMediaMeta.optimizedBytes /
+                                  msg.p2pMediaMeta.originalBytes) *
+                                100
+                            )}%)`
+                          : ''}
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`message-body ${
+                        msg.decryptionState === 'locked' ? 'locked-body' : ''
+                      }`}
+                    >
+                      {segments.map((seg, idx) =>
+                        seg.type === 'emoticon' ? (
+                          <span key={idx} className="emoticon-token" title={seg.label}>
+                            {seg.value}
+                          </span>
+                        ) : (
+                          <span key={idx}>{seg.value}</span>
+                        )
+                      )}
+                    </div>
+                  )}
                 </div>
                 {isMine && (
                   <button
@@ -646,6 +939,103 @@ export function ChatStage({
           </div>
         )}
 
+        {/* Optimized P2P Media Preview Strip */}
+        {(optimizingMedia || pendingMedia || mediaError) && (
+          <div className="p2p-attach-strip">
+            {optimizingMedia ? (
+              <div className="p2p-media-stats">Optimizing photo &amp; stripping EXIF metadata...</div>
+            ) : mediaError ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  width: '100%',
+                }}
+              >
+                <span style={{ color: 'var(--buzz)', fontSize: '0.78rem' }}>{mediaError}</span>
+                <button
+                  type="button"
+                  className="im-tab-close"
+                  onClick={() => setMediaError('')}
+                  aria-label="Dismiss error"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ) : pendingMedia ? (
+              <>
+                {pendingMedia.mediaType === 'image' ? (
+                  <img
+                    src={pendingMedia.dataUrl}
+                    alt="Attachment preview"
+                    className="p2p-attach-thumb"
+                  />
+                ) : (
+                  <span className="room-icon-badge" style={{ width: 42, height: 42 }}>
+                    🎵
+                  </span>
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: 'var(--text-primary)' }}>
+                    Ready for 100% P2P E2EE Transfer
+                  </div>
+                  <div className="p2p-media-stats">
+                    {formatBytes(pendingMedia.originalBytes)} →{' '}
+                    <strong>{formatBytes(pendingMedia.optimizedBytes)}</strong>
+                    {savingsPct > 0 ? ` (${savingsPct}% smaller · EXIF stripped)` : ''}
+                    {p2pStatus === 'connected'
+                      ? ' · Peer Connected'
+                      : ' · Auto-delivers when friend opens chat'}
+                  </div>
+                  {pendingMedia.mediaType === 'image' && (
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className={`p2p-quality-chip ${qualityMode === 'balanced' ? 'active' : ''}`}
+                        onClick={() => void handleToggleQuality('balanced')}
+                      >
+                        Balanced (960px)
+                      </button>
+                      <button
+                        type="button"
+                        className={`p2p-quality-chip ${qualityMode === 'compact' ? 'active' : ''}`}
+                        onClick={() => void handleToggleQuality('compact')}
+                      >
+                        Compact (640px)
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  className="im-tab-close"
+                  onClick={() => {
+                    setPendingMedia(null);
+                    setRawSelectedFile(null);
+                  }}
+                  aria-label="Remove attachment"
+                >
+                  <X size={15} />
+                </button>
+              </>
+            ) : null}
+          </div>
+        )}
+
+        <input
+          ref={mediaInputRef}
+          type="file"
+          accept="image/*,audio/*"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) void prepareMediaFile(file, qualityMode);
+          }}
+        />
+
         <div className="composer-box">
           <button
             type="button"
@@ -656,6 +1046,18 @@ export function ChatStage({
           >
             <Smile size={19} />
           </button>
+          {isDm && (
+            <button
+              type="button"
+              className="composer-tool-btn"
+              title="Send optimized photo or audio clip (100% Peer-to-Peer E2EE)"
+              disabled={!hasEncryptionKey}
+              onClick={() => mediaInputRef.current?.click()}
+              id="attach-p2p-media-btn"
+            >
+              <ImagePlus size={19} />
+            </button>
+          )}
           <textarea
             ref={inputRef}
             id="chat-composer-input"
@@ -664,9 +1066,11 @@ export function ChatStage({
             maxLength={1500}
             disabled={!hasEncryptionKey}
             placeholder={
-              hasEncryptionKey
-                ? `Encrypted message to ${meta.title}... (try :) or <3)`
-                : 'Waiting for post-quantum key exchange...'
+              pendingMedia
+                ? 'Add an optional caption for your P2P photo...'
+                : hasEncryptionKey
+                  ? `Encrypted message to ${meta.title}... (try :) or <3)`
+                  : 'Waiting for post-quantum key exchange...'
             }
             value={draft}
             onChange={(e) => {
@@ -675,25 +1079,88 @@ export function ChatStage({
                 onTypingActivity();
               }
             }}
+            onPaste={(e) => {
+              if (!isDm || !hasEncryptionKey) return;
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              for (const item of items) {
+                if (item.type.startsWith('image/')) {
+                  const file = item.getAsFile();
+                  if (file) {
+                    e.preventDefault();
+                    void prepareMediaFile(file, qualityMode);
+                    break;
+                  }
+                }
+              }
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                handleSubmit();
+                void handleSubmit();
               }
             }}
           />
           <button
             type="button"
             className="send-btn"
-            disabled={!draft.trim() || sending || !hasEncryptionKey}
-            onClick={handleSubmit}
+            disabled={(!draft.trim() && !pendingMedia) || sending || !hasEncryptionKey}
+            onClick={() => void handleSubmit()}
             id="chat-send-btn"
           >
             <Send size={15} />
-            <span>Send</span>
+            <span>{pendingMedia ? 'Send P2P' : 'Send'}</span>
           </button>
         </div>
       </div>
+
+      {/* Full-Size Photo Lightbox */}
+      {lightboxMedia && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Encrypted Photo Preview"
+          onClick={() => setLightboxMedia(null)}
+        >
+          <div className="lightbox-card" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header" style={{ marginBottom: 10 }}>
+              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--brand-deep)' }}>
+                {lightboxMedia.caption || lightboxMedia.fileName || 'P2P Encrypted Photo'}
+              </span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <a
+                  href={lightboxMedia.dataUrl}
+                  download={lightboxMedia.fileName || 'yapoo-photo.webp'}
+                  className="ghost-btn"
+                  style={{ padding: '5px 10px', fontSize: '0.75rem', textDecoration: 'none' }}
+                >
+                  <Download size={13} /> Save
+                </a>
+                <button
+                  type="button"
+                  className="im-tab-close"
+                  onClick={() => setLightboxMedia(null)}
+                  aria-label="Close photo preview"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+            </div>
+            <img
+              src={lightboxMedia.dataUrl}
+              alt={lightboxMedia.caption || 'P2P Photo'}
+              className="lightbox-img"
+            />
+            <div className="p2p-media-stats" style={{ marginTop: 8, textAlign: 'center' }}>
+              {lightboxMedia.width && lightboxMedia.height
+                ? `${lightboxMedia.width}×${lightboxMedia.height} · `
+                : ''}
+              {formatBytes(lightboxMedia.optimizedBytes)} · Stored on-device only (P2P E2EE)
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }
