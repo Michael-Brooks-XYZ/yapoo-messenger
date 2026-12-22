@@ -1,9 +1,12 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializeApp, getApps } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
+import { getFirestore, FieldValue } from 'firebase-admin/firestore';
+import webpush from 'web-push';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,15 +38,115 @@ function loadFirebaseConfig() {
 const firebaseConfig = loadFirebaseConfig();
 
 let adminAuth = null;
+let adminDb = null;
 try {
   if (firebaseConfig.projectId) {
     const adminApp = getApps().length
       ? getApps()[0]
       : initializeApp({ projectId: firebaseConfig.projectId });
     adminAuth = getAuth(adminApp);
+    if (firebaseConfig.firestoreDatabaseId) {
+      adminDb = getFirestore(adminApp, firebaseConfig.firestoreDatabaseId);
+    }
   }
 } catch (err) {
-  console.warn('Firebase Admin SDK initialized without default credentials:', err instanceof Error ? err.message : String(err));
+  console.warn(
+    'Firebase Admin SDK initialized without default credentials:',
+    err instanceof Error ? err.message : String(err)
+  );
+}
+
+// Fallback in-memory push subscription store (used if running self-hosted Docker without GCP ADC)
+const memorySubscriptions = new Map(); // uid -> Map<endpoint, subscription>
+let vapidKeysPromise = null;
+
+async function ensureVapidKeys() {
+  if (vapidKeysPromise) return vapidKeysPromise;
+  vapidKeysPromise = (async () => {
+    const subject = process.env.VAPOO_VAPID_SUBJECT || 'mailto:notifications@yapoo-messenger.local';
+    if (process.env.VAPOO_VAPID_PUBLIC_KEY && process.env.VAPOO_VAPID_PRIVATE_KEY) {
+      const keys = {
+        publicKey: process.env.VAPOO_VAPID_PUBLIC_KEY.trim(),
+        privateKey: process.env.VAPOO_VAPID_PRIVATE_KEY.trim(),
+      };
+      webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+      return keys;
+    }
+
+    // Persist VAPID keypair in server-owned Firestore doc when Admin Firestore is available
+    if (adminDb) {
+      try {
+        const ref = adminDb.doc('serverConfig/vapidKeys');
+        const snap = await ref.get();
+        if (snap.exists && snap.data()?.publicKey && snap.data()?.privateKey) {
+          const keys = {
+            publicKey: String(snap.data().publicKey),
+            privateKey: String(snap.data().privateKey),
+          };
+          webpush.setVapidDetails(subject, keys.publicKey, keys.privateKey);
+          return keys;
+        }
+        const generated = webpush.generateVAPIDKeys();
+        await ref.set({
+          publicKey: generated.publicKey,
+          privateKey: generated.privateKey,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+        webpush.setVapidDetails(subject, generated.publicKey, generated.privateKey);
+        return generated;
+      } catch (err) {
+        console.warn(
+          'Using ephemeral VAPID keys (set VAPOO_VAPID_PUBLIC_KEY & VAPOO_VAPID_PRIVATE_KEY in Docker for persistence):',
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+    }
+
+    const ephemeral = webpush.generateVAPIDKeys();
+    webpush.setVapidDetails(subject, ephemeral.publicKey, ephemeral.privateKey);
+    return ephemeral;
+  })();
+  return vapidKeysPromise;
+}
+
+function hashSubId(uid, endpoint) {
+  return crypto.createHash('sha256').update(`${uid}|${endpoint}`).digest('hex').slice(0, 40);
+}
+
+async function verifyCaller(req, res) {
+  if (!adminAuth) {
+    res.status(503).json({ error: 'Token verification unavailable on this host.' });
+    return null;
+  }
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    res.status(401).json({ error: 'Missing Bearer ID token.' });
+    return null;
+  }
+  try {
+    return await adminAuth.verifyIdToken(match[1]);
+  } catch {
+    res.status(401).json({ error: 'Invalid or expired ID token.' });
+    return null;
+  }
+}
+
+function isValidPushSubscription(sub) {
+  return (
+    sub &&
+    typeof sub === 'object' &&
+    typeof sub.endpoint === 'string' &&
+    sub.endpoint.startsWith('https://') &&
+    sub.endpoint.length <= 2048 &&
+    sub.keys &&
+    typeof sub.keys.p256dh === 'string' &&
+    sub.keys.p256dh.length >= 20 &&
+    sub.keys.p256dh.length <= 512 &&
+    typeof sub.keys.auth === 'string' &&
+    sub.keys.auth.length >= 10 &&
+    sub.keys.auth.length <= 256
+  );
 }
 
 // Security headers suitable for Google Sign-In popup flows
@@ -67,38 +170,193 @@ app.get('/api/config', (_req, res) => {
   res.json(firebaseConfig);
 });
 
-// Verify Firebase ID token via Firebase Admin SDK
-app.post('/api/me/verify', async (req, res) => {
-  if (!adminAuth) {
-    return res.status(503).json({ error: 'Token verification unavailable on this host.' });
-  }
-  const authHeader = req.headers.authorization || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    return res.status(401).json({ error: 'Missing Bearer ID token.' });
-  }
+app.get('/api/push/vapid-public-key', async (_req, res) => {
   try {
-    const decoded = await adminAuth.verifyIdToken(match[1]);
-    return res.json({
-      verified: true,
-      uid: decoded.uid,
-      name: decoded.name || null,
-      picture: decoded.picture || null,
-    });
+    const keys = await ensureVapidKeys();
+    return res.json({ publicKey: keys.publicKey });
   } catch {
-    return res.status(401).json({ error: 'Invalid or expired ID token.' });
+    return res.status(503).json({ error: 'Web Push VAPID key unavailable.' });
   }
 });
 
-const distDir = path.join(__dirname, 'dist');
-app.use(express.static(distDir, {
-  maxAge: '1h',
-  setHeaders(res, filePath) {
-    if (filePath.endsWith('index.html')) {
-      res.setHeader('Cache-Control', 'no-cache');
+app.post('/api/push/subscribe', async (req, res) => {
+  const decoded = await verifyCaller(req, res);
+  if (!decoded) return;
+
+  const { subscription } = req.body || {};
+  if (!isValidPushSubscription(subscription)) {
+    return res.status(400).json({ error: 'Invalid Web Push subscription.' });
+  }
+
+  const normalized = {
+    endpoint: subscription.endpoint,
+    keys: {
+      p256dh: subscription.keys.p256dh,
+      auth: subscription.keys.auth,
+    },
+  };
+
+  if (!memorySubscriptions.has(decoded.uid)) {
+    memorySubscriptions.set(decoded.uid, new Map());
+  }
+  memorySubscriptions.get(decoded.uid).set(normalized.endpoint, normalized);
+
+  if (adminDb) {
+    try {
+      const subId = hashSubId(decoded.uid, normalized.endpoint);
+      await adminDb.doc(`pushSubscriptions/${subId}`).set({
+        uid: decoded.uid,
+        endpoint: normalized.endpoint,
+        keys: normalized.keys,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } catch {
+      // Memory store still active on this instance
     }
-  },
-}));
+  }
+
+  return res.json({ subscribed: true });
+});
+
+app.post('/api/push/unsubscribe', async (req, res) => {
+  const decoded = await verifyCaller(req, res);
+  if (!decoded) return;
+
+  const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
+  if (endpoint) {
+    memorySubscriptions.get(decoded.uid)?.delete(endpoint);
+    if (adminDb) {
+      const subId = hashSubId(decoded.uid, endpoint);
+      await adminDb.doc(`pushSubscriptions/${subId}`).delete().catch(() => {});
+    }
+  }
+  return res.json({ unsubscribed: true });
+});
+
+app.post('/api/push/notify', async (req, res) => {
+  const decoded = await verifyCaller(req, res);
+  if (!decoded) return;
+
+  const body = req.body || {};
+  const rawRecipients = Array.isArray(body.recipientUids) ? body.recipientUids : [];
+  const recipientUids = Array.from(
+    new Set(
+      rawRecipients
+        .filter((u) => typeof u === 'string' && u.length > 0 && u.length <= 128 && u !== decoded.uid)
+        .slice(0, 20)
+    )
+  );
+  if (!recipientUids.length) {
+    return res.json({ delivered: 0 });
+  }
+
+  const title = String(body.title || 'YaPoo! Messenger').slice(0, 80);
+  const messageBody = String(body.body || 'New encrypted message').slice(0, 140);
+  const tag = String(body.tag || `yapoo-${Date.now()}`).slice(0, 80);
+  const conversationId = typeof body.conversationId === 'string' ? body.conversationId.slice(0, 128) : '';
+  const isBuzz = Boolean(body.isBuzz);
+
+  await ensureVapidKeys();
+  const payloadStr = JSON.stringify({
+    title,
+    body: messageBody,
+    tag,
+    conversationId,
+    isBuzz,
+  });
+
+  let delivered = 0;
+
+  for (const recipientUid of recipientUids) {
+    // Respect recipient's server-side block, mute, & relationship rules before pushing
+    if (adminDb) {
+      try {
+        const [blockSnap, muteSnap, buddySnap, reqSnap] = await Promise.all([
+          adminDb.doc(`blocks/${recipientUid}_${decoded.uid}`).get(),
+          adminDb.doc(`mutes/${recipientUid}_${decoded.uid}`).get(),
+          adminDb.doc(`buddies/${recipientUid}_${decoded.uid}`).get(),
+          adminDb.doc(`friendRequests/${decoded.uid}_${recipientUid}`).get(),
+        ]);
+        if (blockSnap.exists || muteSnap.exists) {
+          continue;
+        }
+        if (!buddySnap.exists && !reqSnap.exists) {
+          continue;
+        }
+      } catch {
+        // Proceed with memory check if Firestore ADC unavailable
+      }
+    }
+
+    const subsMap = new Map();
+    const mem = memorySubscriptions.get(recipientUid);
+    if (mem) {
+      for (const [ep, sub] of mem.entries()) subsMap.set(ep, sub);
+    }
+
+    if (adminDb) {
+      try {
+        const snap = await adminDb
+          .collection('pushSubscriptions')
+          .where('uid', '==', recipientUid)
+          .limit(10)
+          .get();
+        for (const docSnap of snap.docs) {
+          const d = docSnap.data();
+          if (isValidPushSubscription(d)) {
+            subsMap.set(d.endpoint, { endpoint: d.endpoint, keys: d.keys });
+          }
+        }
+      } catch {
+        // Use in-memory subscriptions
+      }
+    }
+
+    for (const [endpoint, sub] of subsMap.entries()) {
+      try {
+        await webpush.sendNotification(sub, payloadStr, {
+          TTL: isBuzz ? 120 : 3600,
+          urgency: isBuzz ? 'high' : 'normal',
+        });
+        delivered += 1;
+      } catch (err) {
+        const statusCode = err && typeof err === 'object' && 'statusCode' in err ? err.statusCode : 0;
+        if (statusCode === 404 || statusCode === 410) {
+          memorySubscriptions.get(recipientUid)?.delete(endpoint);
+          if (adminDb) {
+            const subId = hashSubId(recipientUid, endpoint);
+            adminDb.doc(`pushSubscriptions/${subId}`).delete().catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  return res.json({ delivered });
+});
+
+app.post('/api/me/verify', async (req, res) => {
+  const decoded = await verifyCaller(req, res);
+  if (!decoded) return;
+  return res.json({
+    verified: true,
+    uid: decoded.uid,
+    name: decoded.name || null,
+    picture: decoded.picture || null,
+  });
+});
+
+const distDir = path.join(__dirname, 'dist');
+app.use(
+  express.static(distDir, {
+    maxAge: '1h',
+    setHeaders(res, filePath) {
+      if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+        res.setHeader('Cache-Control', 'no-cache');
+      }
+    },
+  })
+);
 
 app.get('*', (req, res, next) => {
   if (req.path.startsWith('/api/')) {
@@ -112,9 +370,10 @@ app.get('*', (req, res, next) => {
 });
 
 const port = Number(process.env.PORT || 8080);
-const host = (process.env.K_SERVICE || process.env.DOCKER || process.env.HOST === '0.0.0.0')
-  ? '0.0.0.0'
-  : '127.0.0.1';
+const host =
+  process.env.K_SERVICE || process.env.DOCKER || process.env.HOST === '0.0.0.0'
+    ? '0.0.0.0'
+    : '127.0.0.1';
 
 app.listen(port, host, () => {
   console.log(`YaPoo Messenger server listening at http://localhost:${port}`);

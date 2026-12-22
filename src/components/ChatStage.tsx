@@ -6,6 +6,7 @@ import {
   BellRing,
   Lock,
   MessageSquarePlus,
+  Pencil,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -19,6 +20,7 @@ import {
   STATUS_META,
   formatShortTime,
   isProfileOnline,
+  resolveFriendDisplay,
   type BuddyEntry,
   type Conversation,
   type DecryptedChatMessage,
@@ -54,6 +56,7 @@ interface ChatStageProps {
   onOpenCreateRoom: () => void;
   onOpenSendFriendRequest: () => void;
   onSendFriendRequestByUid: (targetUid: string, targetName: string) => Promise<void>;
+  onEditFriend: (entry: BuddyEntry, profile: UserProfile | null) => void;
   onToggleMuteUser: (targetUid: string, targetName: string) => void;
   onBlockUser: (targetUid: string, targetName: string) => void;
   onOpenSecuritySettings: () => void;
@@ -86,6 +89,7 @@ export function ChatStage({
   onOpenCreateRoom,
   onOpenSendFriendRequest,
   onSendFriendRequestByUid,
+  onEditFriend,
   onToggleMuteUser,
   onBlockUser,
   onOpenSecuritySettings,
@@ -121,22 +125,37 @@ export function ChatStage({
         icon: conv.icon || '💬',
         partner: null as UserProfile | null,
         partnerUid: null as string | null,
+        buddyEntry: null as BuddyEntry | null,
         isVerifiedFriend: false,
       };
     }
     const otherUid = conv.participantIds.find((id) => id !== myProfile?.uid) || null;
     const partner = otherUid ? profilesMap.get(otherUid) || null : null;
-    const buddyEntry = otherUid ? buddies.find((b) => b.contactUid === otherUid) : null;
+    const buddyEntry = otherUid ? buddies.find((b) => b.contactUid === otherUid) || null : null;
     const online = partner ? isProfileOnline(partner) : false;
+    const fallbackName = conv.ownerId === myProfile?.uid ? conv.name : undefined;
+    const display = resolveFriendDisplay(buddyEntry, partner, fallbackName);
+
+    const identityParts: string[] = [];
+    if (display.hasCustomName && display.realName && display.realName !== display.primaryName) {
+      identityParts.push(display.realName);
+    }
+    if (display.screenName && display.screenName !== display.primaryName) {
+      identityParts.push(display.screenName);
+    }
+    const statusText = partner
+      ? partner.statusMessage || (online ? STATUS_META[partner.status].label : 'Offline')
+      : 'Private direct message';
+    const subtitle =
+      identityParts.length > 0 ? `${identityParts.join(' · ')} — ${statusText}` : statusText;
+
     return {
-      title: buddyEntry?.nickname || partner?.displayName || conv.name || 'Direct Chat',
-      subtitle: partner
-        ? partner.statusMessage ||
-          `@${partner.handle} · ${online ? STATUS_META[partner.status].label : 'Offline'}`
-        : 'Private direct message',
+      title: display.primaryName,
+      subtitle,
       icon: null,
       partner,
       partnerUid: otherUid,
+      buddyEntry,
       isVerifiedFriend: Boolean(buddyEntry?.verifiedE2ee),
     };
   };
@@ -315,6 +334,18 @@ export function ChatStage({
           <div className="chat-header-info">
             <div className="chat-header-title-row">
               <h2 className="chat-header-title">{meta.title}</h2>
+              {meta.buddyEntry && (
+                <button
+                  type="button"
+                  className="row-mini-btn"
+                  onClick={() => onEditFriend(meta.buddyEntry!, meta.partner)}
+                  title="Set custom nickname for this friend"
+                  aria-label="Edit custom name"
+                  id="dm-edit-nickname-btn"
+                >
+                  <Pencil size={13} />
+                </button>
+              )}
               <button
                 type="button"
                 className={`pq-header-badge ${hasEncryptionKey ? '' : 'syncing'}`}
@@ -433,11 +464,18 @@ export function ChatStage({
           </div>
         ) : (
           visibleMessages.map((msg) => {
+            const isMine = msg.senderId === myProfile?.uid;
+            const senderBuddy = isMine ? null : buddies.find((b) => b.contactUid === msg.senderId) || null;
+            const senderProfile = profilesMap.get(msg.senderId) || null;
+            const senderDisplay = isMine
+              ? myProfile?.displayName || msg.senderName
+              : resolveFriendDisplay(senderBuddy, senderProfile, msg.senderName).primaryName;
+
             if (msg.kind === 'buzz') {
               return (
                 <div key={msg.id} className="buzz-event">
                   <BellRing size={15} />
-                  <span>{msg.senderName} sent a BUZZ!!!</span>
+                  <span>{senderDisplay} sent a BUZZ!!!</span>
                   <span style={{ fontSize: '0.7rem', opacity: 0.75 }}>
                     {formatShortTime(msg.createdAt)}
                   </span>
@@ -445,7 +483,6 @@ export function ChatStage({
               );
             }
 
-            const isMine = msg.senderId === myProfile?.uid;
             const segments = parseEmoticons(msg.displayText);
             const menuOpen = senderMenu?.msgId === msg.id;
             const isSenderMuted = mutedUids.has(msg.senderId);
@@ -453,7 +490,7 @@ export function ChatStage({
 
             return (
               <div key={msg.id} className={`message-row ${isMine ? 'mine' : ''}`}>
-                <Avatar name={msg.senderName} photoURL={msg.senderPhotoURL} size="xs" />
+                <Avatar name={senderDisplay} photoURL={senderProfile?.photoURL || msg.senderPhotoURL} size="xs" />
                 <div className="message-bubble">
                   <div className="message-meta">
                     {!isMine ? (
@@ -464,15 +501,15 @@ export function ChatStage({
                           setSenderMenu(
                             menuOpen
                               ? null
-                              : { msgId: msg.id, uid: msg.senderId, name: msg.senderName }
+                              : { msgId: msg.id, uid: msg.senderId, name: senderDisplay }
                           )
                         }
                         title="Friend request, mute, or block user"
                       >
-                        {msg.senderName}
+                        {senderDisplay}
                       </button>
                     ) : (
-                      <span className="message-sender">{msg.senderName}</span>
+                      <span className="message-sender">{senderDisplay}</span>
                     )}
                     {msg.decryptionState === 'decrypted' && (
                       <span

@@ -17,6 +17,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import {
+  Bell,
   BellRing,
   LogOut,
   Monitor,
@@ -62,7 +63,20 @@ import {
   type SoundSettings,
 } from './sounds';
 import {
+  dispatchRemotePush,
+  loadNotificationSettings,
+  registerServiceWorker,
+  saveNotificationSettings,
+  showSystemNotification,
+  subscribeToWebPush,
+  unsubscribeFromWebPush,
+  vibrateForBuzz,
+  vibrateForNotification,
+  type NotificationSettings,
+} from './notifications';
+import {
   makeDmId,
+  resolveFriendDisplay,
   type BlockEntry,
   type BuddyEntry,
   type ChatMessage,
@@ -86,7 +100,12 @@ import { BuddySidebar } from './components/BuddySidebar';
 import { ChatStage } from './components/ChatStage';
 import { LoginGate } from './components/LoginGate';
 import { MobileNav } from './components/MobileNav';
-import { CreateRoomModal, EditProfileModal, SendFriendRequestModal } from './components/Modals';
+import {
+  CreateRoomModal,
+  EditFriendModal,
+  EditProfileModal,
+  SendFriendRequestModal,
+} from './components/Modals';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 
 const ENCRYPTED_PLACEHOLDER = '🔒 Encrypted message';
@@ -182,8 +201,11 @@ export function App() {
   const [reviewingRequest, setReviewingRequest] = useState<FriendRequest | null>(null);
   const [reviewingSenderLiveFp, setReviewingSenderLiveFp] = useState<string | null>(null);
 
-  // Sound, Custom MP3s, Motion, Buzz & UI controls
+  // Sound, Notifications, Custom MP3s, Motion, Buzz & UI controls
   const [soundSettings, setSoundSettings] = useState<SoundSettings>(() => loadSoundSettings());
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(() =>
+    loadNotificationSettings()
+  );
   const [customMp3s, setCustomMp3s] = useState<CustomMp3Sound[]>([]);
   const [animationsEnabled, setAnimationsEnabled] = useState<boolean>(() =>
     loadInitialAnimationsPref()
@@ -196,18 +218,31 @@ export function App() {
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [showSendFriendRequest, setShowSendFriendRequest] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
+  const [editingFriend, setEditingFriend] = useState<{
+    entry: BuddyEntry;
+    profile: UserProfile | null;
+  } | null>(null);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
 
   const lastMessageSeenRef = useRef<string | null>(null);
   const convBuzzSeenRef = useRef<Map<string, string>>(new Map());
   const convInitLoadedRef = useRef(false);
+  const incomingReqsInitRef = useRef(false);
+  const incomingReqIdsRef = useRef<Set<string>>(new Set());
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingWriteRef = useRef<number>(0);
   const seededRoomsRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
+  const deepLinkAppliedRef = useRef(false);
 
   const soundSettingsRef = useRef(soundSettings);
   soundSettingsRef.current = soundSettings;
+  const notifSettingsRef = useRef(notificationSettings);
+  notifSettingsRef.current = notificationSettings;
+  const activeConvIdRef = useRef<string | null>(activeConversationId);
+  activeConvIdRef.current = activeConversationId;
+  const buddiesRef = useRef<BuddyEntry[]>(buddies);
+  buddiesRef.current = buddies;
 
   const mutedUids = useMemo(() => new Set(mutes.map((m) => m.targetUid)), [mutes]);
   const blockedUids = useMemo(() => new Set(blocks.map((b) => b.targetUid)), [blocks]);
@@ -234,6 +269,76 @@ export function App() {
     saveSoundSettings(next);
   }, []);
 
+  const updateNotificationSettings = useCallback((next: NotificationSettings) => {
+    setNotificationSettings(next);
+    saveNotificationSettings(next);
+  }, []);
+
+  const handleEnablePushNotifications = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    if (!user) return { ok: false, message: 'Sign in first to enable notifications.' };
+    try {
+      const idToken = await user.getIdToken();
+      const result = await subscribeToWebPush(idToken);
+      if (result.subscribed) {
+        const next = { ...notifSettingsRef.current, pushEnabled: true };
+        setNotificationSettings(next);
+        saveNotificationSettings(next);
+        showToast('Push & lock-screen notifications enabled!');
+        return {
+          ok: true,
+          message:
+            result.reason ||
+            'Push & lock-screen notifications are active on this device.',
+        };
+      }
+      return {
+        ok: false,
+        message: result.reason || 'Could not enable push notifications on this device.',
+      };
+    } catch {
+      return {
+        ok: false,
+        message: 'Unable to register push subscription right now. Try again shortly.',
+      };
+    }
+  }, [user, showToast]);
+
+  const handleDisablePushNotifications = useCallback(async () => {
+    const idToken = user ? await user.getIdToken().catch(() => null) : null;
+    await unsubscribeFromWebPush(idToken);
+    const next = { ...notifSettingsRef.current, pushEnabled: false };
+    setNotificationSettings(next);
+    saveNotificationSettings(next);
+    showToast('Push notifications disabled for this device');
+  }, [user, showToast]);
+
+  const handleTestPushNotification = useCallback(async () => {
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission !== 'granted') {
+      const res = await handleEnablePushNotifications();
+      if (!res.ok) {
+        showToast(res.message);
+        return;
+      }
+    }
+    vibrateForNotification(notifSettingsRef.current.vibrateOnBuzz);
+    const shown = await showSystemNotification({
+      title: 'YaPoo! Messenger',
+      body: notifSettingsRef.current.showSenderOnLockScreen
+        ? 'Lock-screen & push notifications are working! (Sender names shown)'
+        : 'New encrypted notification (Lock-screen privacy mode active)',
+      tag: 'yapoo-test-alert',
+      vibrate: notifSettingsRef.current.vibrateOnBuzz,
+    });
+    showToast(
+      shown
+        ? 'Test notification sent — check your OS banner or lock screen!'
+        : 'Enable browser notification permission to see system alerts.'
+    );
+  }, [handleEnablePushNotifications, showToast]);
+
   const toggleAnimations = useCallback(
     (enabled: boolean) => {
       setAnimationsEnabled(enabled);
@@ -251,6 +356,26 @@ export function App() {
   useEffect(() => {
     if (!user) return;
     listCustomMp3Sounds().then(setCustomMp3s).catch(() => {});
+  }, [user]);
+
+  // Register Service Worker & refresh Web Push subscription when signed in
+  useEffect(() => {
+    if (!user) return;
+    registerServiceWorker()
+      .then(() => {
+        if (
+          notifSettingsRef.current.pushEnabled &&
+          typeof window !== 'undefined' &&
+          'Notification' in window &&
+          Notification.permission === 'granted'
+        ) {
+          user
+            .getIdToken()
+            .then((token) => subscribeToWebPush(token))
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
   }, [user]);
 
   const handleUploadMp3 = useCallback(async (file: File): Promise<CustomMp3Sound> => {
@@ -281,10 +406,11 @@ export function App() {
     [updateSoundSettings, showToast]
   );
 
-  // Full-screen buzz shake + sound + toast
+  // Full-screen buzz shake + sound + device vibration + toast
   const triggerFullScreenBuzz = useCallback(
     (senderLabel?: string, forceSound = false) => {
       playActionSound('buzz', soundSettingsRef.current, forceSound);
+      vibrateForBuzz(notifSettingsRef.current.vibrateOnBuzz);
       setScreenBuzzing(false);
       window.requestAnimationFrame(() => {
         setScreenBuzzing(true);
@@ -330,6 +456,15 @@ export function App() {
     }
     return map;
   }, [buddyProfilesMap, myProfile]);
+
+  const profilesMapRef = useRef<Map<string, UserProfile>>(profilesMap);
+  profilesMapRef.current = profilesMap;
+
+  const resolveSenderLabel = useCallback((senderUid: string, fallbackName?: string): string => {
+    const buddy = buddiesRef.current.find((b) => b.contactUid === senderUid) || null;
+    const profile = profilesMapRef.current.get(senderUid) || null;
+    return resolveFriendDisplay(buddy, profile, fallbackName).primaryName;
+  }, []);
 
   const allConversationsMap = useMemo(() => {
     const map = new Map<string, Conversation>();
@@ -594,11 +729,15 @@ export function App() {
         setDeviceIdentity(null);
         setPartnerKeyBundle(null);
         setReviewingRequest(null);
+        setEditingFriend(null);
         setSettingsModalTab(null);
         cekCacheRef.current.clear();
         seededRoomsRef.current = false;
         convInitLoadedRef.current = false;
         convBuzzSeenRef.current.clear();
+        incomingReqsInitRef.current = false;
+        incomingReqIdsRef.current.clear();
+        deepLinkAppliedRef.current = false;
         return;
       }
 
@@ -650,6 +789,33 @@ export function App() {
             ...(d.data() as Omit<FriendRequest, 'id'>),
           }));
           setIncomingRequests(list);
+
+          if (!incomingReqsInitRef.current) {
+            incomingReqsInitRef.current = true;
+            incomingReqIdsRef.current = new Set(list.map((r) => r.id));
+          } else {
+            const seen = incomingReqIdsRef.current;
+            for (const req of list) {
+              if (!seen.has(req.id)) {
+                seen.add(req.id);
+                if (!blockedUidsRef.current.has(req.fromUid) && !mutedUidsRef.current.has(req.fromUid)) {
+                  playActionSound('buddyAction', soundSettingsRef.current);
+                  const ns = notifSettingsRef.current;
+                  if (ns.pushEnabled && ns.notifyFriendRequests) {
+                    vibrateForNotification(ns.vibrateOnBuzz);
+                    void showSystemNotification({
+                      title: 'YaPoo! Friend Request',
+                      body: ns.showSenderOnLockScreen
+                        ? `${req.fromDisplayName} (@${req.fromHandle}) wants to connect`
+                        : 'You have a new friend request',
+                      tag: `req-${req.id}`,
+                      vibrate: ns.vibrateOnBuzz,
+                    });
+                  }
+                }
+              }
+            }
+          }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
       );
@@ -740,13 +906,44 @@ export function App() {
                 convBuzzSeenRef.current.set(c.id, c.lastMessageId);
                 const senderId = c.lastMessageSenderId;
                 if (
-                  c.lastMessageText === 'BUZZ!!!' &&
+                  senderId &&
                   senderId !== currentUser.uid &&
                   !mutedUidsRef.current.has(senderId) &&
                   !blockedUidsRef.current.has(senderId) &&
-                  c.id !== activeConversationId
+                  c.id !== activeConvIdRef.current
                 ) {
-                  triggerFullScreenBuzz(c.lastMessageSender || 'a friend');
+                  const senderLabel = resolveSenderLabel(senderId, c.lastMessageSender || 'a friend');
+                  setUnreadCounts((prev) => ({ ...prev, [c.id]: (prev[c.id] || 0) + 1 }));
+                  const ns = notifSettingsRef.current;
+                  if (c.lastMessageText === 'BUZZ!!!') {
+                    triggerFullScreenBuzz(senderLabel);
+                    if (ns.pushEnabled && ns.notifyBuzz) {
+                      void showSystemNotification({
+                        title: 'YaPoo! Messenger — BUZZ!!!',
+                        body: ns.showSenderOnLockScreen
+                          ? `BUZZ!!! from ${senderLabel}`
+                          : 'Incoming BUZZ!!!',
+                        tag: c.lastMessageId,
+                        conversationId: c.id,
+                        isBuzz: true,
+                        vibrate: ns.vibrateOnBuzz,
+                      });
+                    }
+                  } else {
+                    playActionSound('incomingMessage', soundSettingsRef.current);
+                    if (ns.pushEnabled && ns.notifyMessages) {
+                      vibrateForNotification(ns.vibrateOnBuzz);
+                      void showSystemNotification({
+                        title: 'YaPoo! Messenger',
+                        body: ns.showSenderOnLockScreen
+                          ? `New encrypted message from ${senderLabel}`
+                          : 'New encrypted message',
+                        tag: c.lastMessageId,
+                        conversationId: c.id,
+                        vibrate: ns.vibrateOnBuzz,
+                      });
+                    }
+                  }
                 }
               }
             }
@@ -760,7 +957,7 @@ export function App() {
       cleanupDataListeners();
       unsubAuth();
     };
-  }, [ensureUserProfileAndKeys, seedDefaultRooms, triggerFullScreenBuzz, activeConversationId]);
+  }, [ensureUserProfileAndKeys, seedDefaultRooms, triggerFullScreenBuzz, resolveSenderLabel]);
 
   // Subscribe ONLY to individual accepted friends' profiles (no directory!)
   useEffect(() => {
@@ -984,12 +1181,43 @@ export function App() {
           const isMutedOrBlocked =
             mutedUidsRef.current.has(latest.senderId) ||
             blockedUidsRef.current.has(latest.senderId);
+          const senderLabel = resolveSenderLabel(latest.senderId, latest.senderName);
+          const ns = notifSettingsRef.current;
           if (latest.kind === 'buzz') {
             if (!isMutedOrBlocked) {
-              triggerFullScreenBuzz(latest.senderName);
+              triggerFullScreenBuzz(senderLabel);
+              if (
+                document.hidden &&
+                latest.senderId !== user.uid &&
+                ns.pushEnabled &&
+                ns.notifyBuzz
+              ) {
+                void showSystemNotification({
+                  title: 'YaPoo! Messenger — BUZZ!!!',
+                  body: ns.showSenderOnLockScreen
+                    ? `BUZZ!!! from ${senderLabel}`
+                    : 'Incoming BUZZ!!!',
+                  tag: latest.id,
+                  conversationId: activeConversationId,
+                  isBuzz: true,
+                  vibrate: ns.vibrateOnBuzz,
+                });
+              }
             }
           } else if (latest.senderId !== user.uid && !isMutedOrBlocked) {
             playActionSound('incomingMessage', soundSettingsRef.current);
+            if (document.hidden && ns.pushEnabled && ns.notifyMessages) {
+              vibrateForNotification(ns.vibrateOnBuzz);
+              void showSystemNotification({
+                title: 'YaPoo! Messenger',
+                body: ns.showSenderOnLockScreen
+                  ? `New encrypted message from ${senderLabel}`
+                  : 'New encrypted message',
+                tag: latest.id,
+                conversationId: activeConversationId,
+                vibrate: ns.vibrateOnBuzz,
+              });
+            }
           }
         }
       },
@@ -1017,7 +1245,7 @@ export function App() {
       unsubMessages();
       unsubTyping();
     };
-  }, [user, activeConversationId, triggerFullScreenBuzz]);
+  }, [user, activeConversationId, triggerFullScreenBuzz, resolveSenderLabel]);
 
   // Decrypt active conversation messages client-side with AES-256-GCM
   useEffect(() => {
@@ -1110,6 +1338,32 @@ export function App() {
     setMobileShowingChat(true);
   }, []);
 
+  // Open conversation when user taps a push or lock-screen notification
+  useEffect(() => {
+    if (!user || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'YAPOO_OPEN_CONVERSATION' && typeof event.data.conversationId === 'string') {
+        openConversation(event.data.conversationId);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
+  }, [user, openConversation]);
+
+  // Honor /?chat=<conversationId> deep link after opening from a cold lock-screen notification
+  useEffect(() => {
+    if (!user || deepLinkAppliedRef.current || allConversationsMap.size === 0) return;
+    const params = new URLSearchParams(window.location.search);
+    const chatId = params.get('chat');
+    if (chatId && allConversationsMap.has(chatId)) {
+      deepLinkAppliedRef.current = true;
+      openConversation(chatId);
+      params.delete('chat');
+      const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+      window.history.replaceState({}, '', cleanUrl);
+    }
+  }, [user, allConversationsMap, openConversation]);
+
   const closeTab = useCallback(
     (conversationId: string) => {
       setOpenTabIds((prev) => {
@@ -1172,6 +1426,17 @@ export function App() {
           note: Array.from(note).slice(0, 140).join(''),
           createdAt: serverTimestamp(),
         });
+        user
+          .getIdToken()
+          .then((token) =>
+            dispatchRemotePush(token, {
+              recipientUids: [targetUid],
+              title: 'YaPoo! Friend Request',
+              body: `${myProfile.displayName} (@${myProfile.handle}) sent you a friend request`,
+              tag: `req-${reqId}`,
+            })
+          )
+          .catch(() => {});
         playActionSound('buddyAction', soundSettingsRef.current);
         showToast(`Friend request sent to @${cleanHandle}`);
         return {
@@ -1213,6 +1478,17 @@ export function App() {
           note: 'Met in chat room — let us verify E2EE codes!',
           createdAt: serverTimestamp(),
         });
+        user
+          .getIdToken()
+          .then((token) =>
+            dispatchRemotePush(token, {
+              recipientUids: [targetUid],
+              title: 'YaPoo! Friend Request',
+              body: `${myProfile.displayName} (@${myProfile.handle}) sent you a friend request`,
+              tag: `req-${reqId}`,
+            })
+          )
+          .catch(() => {});
         playActionSound('buddyAction', soundSettingsRef.current);
         showToast(`Friend request sent to ${targetName}`);
       } catch {
@@ -1584,6 +1860,25 @@ export function App() {
     [user, myProfile, isHandleAvailableForUser, showToast]
   );
 
+  const handleSaveFriendDetails = useCallback(
+    async (nickname: string, group: string) => {
+      if (!user || !editingFriend) return;
+      const safeNick = Array.from(nickname.trim()).slice(0, 60).join('');
+      const safeGroup = Array.from(group.trim()).slice(0, 40).join('') || 'Friends';
+      try {
+        await updateDoc(doc(db, 'buddies', editingFriend.entry.id), {
+          nickname: safeNick,
+          group: safeGroup,
+        });
+        playActionSound('buddyAction', soundSettingsRef.current);
+        showToast(safeNick ? `Saved custom name "${safeNick}"` : 'Cleared custom friend nickname');
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `buddies/${editingFriend.entry.id}`);
+      }
+    },
+    [user, editingFriend, showToast]
+  );
+
   const clearTypingIndicator = useCallback(async (convId: string, uid: string) => {
     try {
       await deleteDoc(doc(db, 'conversations', convId, 'typing', uid));
@@ -1671,11 +1966,31 @@ export function App() {
         await batch.commit();
         playActionSound('outgoingMessage', soundSettingsRef.current);
         clearTypingIndicator(activeConversationId, user.uid);
+
+        const conv = allConversationsMap.get(activeConversationId);
+        if (conv && conv.type === 'dm') {
+          const otherUid = conv.participantIds.find((id) => id !== user.uid);
+          if (otherUid) {
+            user
+              .getIdToken()
+              .then((token) =>
+                dispatchRemotePush(token, {
+                  recipientUids: [otherUid],
+                  title: 'YaPoo! Messenger',
+                  body: `New encrypted message from ${senderName}`,
+                  tag: msgRef.id,
+                  conversationId: activeConversationId,
+                  isBuzz: false,
+                })
+              )
+              .catch(() => {});
+          }
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, msgPath);
       }
     },
-    [user, activeConversationId, myProfile, clearTypingIndicator, showToast]
+    [user, activeConversationId, myProfile, allConversationsMap, clearTypingIndicator, showToast]
   );
 
   const handleSendBuzz = useCallback(async () => {
@@ -1689,6 +2004,7 @@ export function App() {
     const msgPath = `conversations/${activeConversationId}/messages`;
 
     setBuzzCooldown(5);
+    vibrateForBuzz(notifSettingsRef.current.vibrateOnBuzz);
     try {
       const batch = writeBatch(db);
       const msgRef = doc(collection(db, msgPath));
@@ -1712,10 +2028,30 @@ export function App() {
         lastMessageAt: serverTimestamp(),
       });
       await batch.commit();
+
+      const conv = allConversationsMap.get(activeConversationId);
+      if (conv && conv.type === 'dm') {
+        const otherUid = conv.participantIds.find((id) => id !== user.uid);
+        if (otherUid) {
+          user
+            .getIdToken()
+            .then((token) =>
+              dispatchRemotePush(token, {
+                recipientUids: [otherUid],
+                title: 'YaPoo! Messenger — BUZZ!!!',
+                body: `BUZZ!!! from ${senderName}`,
+                tag: msgRef.id,
+                conversationId: activeConversationId,
+                isBuzz: true,
+              })
+            )
+            .catch(() => {});
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, msgPath);
     }
-  }, [buzzCooldown, user, activeConversationId, myProfile]);
+  }, [buzzCooldown, user, activeConversationId, myProfile, allConversationsMap]);
 
   const handleDeleteMessage = useCallback(
     async (messageId: string) => {
@@ -1796,8 +2132,13 @@ export function App() {
     if (!otherUid) return null;
     const partnerProfile = profilesMap.get(otherUid);
     const buddyEntry = buddies.find((b) => b.contactUid === otherUid);
+    const display = resolveFriendDisplay(
+      buddyEntry,
+      partnerProfile,
+      activeConversation.ownerId === user.uid ? activeConversation.name : undefined
+    );
     return {
-      displayName: buddyEntry?.nickname || partnerProfile?.displayName || activeConversation.name,
+      displayName: display.primaryName,
       fingerprint: partnerKeyBundle?.keyFingerprint || buddyEntry?.verifiedFingerprint || null,
       verified: Boolean(buddyEntry?.verifiedE2ee),
       algorithm: partnerKeyBundle?.algorithm || PQ_ALGORITHM,
@@ -1861,6 +2202,21 @@ export function App() {
             <button
               type="button"
               className="topbar-icon-btn"
+              onClick={() => setSettingsModalTab('notifications')}
+              title={
+                notificationSettings.pushEnabled
+                  ? 'Push & Lock-Screen Notifications On — Click to configure'
+                  : 'Enable Push & Lock-Screen Notifications'
+              }
+              aria-label="Notification & Vibration Settings"
+              id="open-notifications-btn"
+            >
+              <Bell size={16} color={notificationSettings.pushEnabled ? '#fde047' : undefined} />
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
               onClick={() =>
                 updateSoundSettings({ ...soundSettings, enabled: !soundSettings.enabled })
               }
@@ -1875,7 +2231,7 @@ export function App() {
               type="button"
               className="topbar-icon-btn"
               onClick={() => setSettingsModalTab('sounds')}
-              title="Sounds, Custom MP3s, Animations, PQ E2EE & Privacy"
+              title="Sounds, Push Alerts, Custom MP3s, Animations, PQ E2EE & Privacy"
               aria-label="Open Settings"
               id="open-settings-btn"
             >
@@ -1923,6 +2279,7 @@ export function App() {
               activeConversationId={activeConversationId}
               unreadCounts={unreadCounts}
               soundEnabled={soundSettings.enabled}
+              pushEnabled={notificationSettings.pushEnabled}
               animationsEnabled={animationsEnabled}
               myKeyFingerprint={deviceIdentity?.keyFingerprint || null}
               onToggleSound={() =>
@@ -1938,6 +2295,7 @@ export function App() {
               onStartDm={handleStartDm}
               onReviewFriendRequest={handleOpenReviewFriendRequest}
               onCancelOutgoingRequest={handleDeclineOrCancelRequest}
+              onEditFriend={(entry, profile) => setEditingFriend({ entry, profile })}
               onToggleMute={handleToggleMuteUser}
               onBlockUser={handleBlockUser}
               onRemoveBuddy={handleRemoveBuddy}
@@ -1977,6 +2335,7 @@ export function App() {
               onOpenCreateRoom={() => setShowCreateRoom(true)}
               onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
               onSendFriendRequestByUid={handleSendFriendRequestByUid}
+              onEditFriend={(entry, profile) => setEditingFriend({ entry, profile })}
               onToggleMuteUser={handleToggleMuteUser}
               onBlockUser={handleBlockUser}
               onOpenSecuritySettings={() => setSettingsModalTab('security')}
@@ -2020,6 +2379,7 @@ export function App() {
         <SettingsModal
           initialTab={settingsModalTab}
           soundSettings={soundSettings}
+          notificationSettings={notificationSettings}
           customMp3s={customMp3s}
           animationsEnabled={animationsEnabled}
           deviceIdentity={deviceIdentity}
@@ -2027,6 +2387,10 @@ export function App() {
           blocks={blocks}
           partnerSecurity={activePartnerSecurity}
           onUpdateSoundSettings={updateSoundSettings}
+          onUpdateNotificationSettings={updateNotificationSettings}
+          onEnablePushNotifications={handleEnablePushNotifications}
+          onDisablePushNotifications={handleDisablePushNotifications}
+          onTestPushNotification={handleTestPushNotification}
           onUploadMp3={handleUploadMp3}
           onDeleteMp3={handleDeleteMp3}
           onToggleAnimations={toggleAnimations}
@@ -2076,6 +2440,20 @@ export function App() {
           profile={myProfile}
           onClose={() => setShowEditProfile(false)}
           onSave={handleSaveProfile}
+        />
+      )}
+
+      {editingFriend && (
+        <EditFriendModal
+          friendName={
+            editingFriend.profile?.displayName ||
+            (editingFriend.profile?.handle ? `@${editingFriend.profile.handle}` : 'Friend')
+          }
+          friendScreenName={editingFriend.profile?.handle ? `@${editingFriend.profile.handle}` : ''}
+          currentNickname={editingFriend.entry.nickname || ''}
+          currentGroup={editingFriend.entry.group || 'Friends'}
+          onClose={() => setEditingFriend(null)}
+          onSave={handleSaveFriendDetails}
         />
       )}
     </div>

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Ban,
+  Bell,
   BellOff,
   BellRing,
   Check,
@@ -11,6 +12,7 @@ import {
   Play,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   Sparkles,
   Trash2,
   Upload,
@@ -27,14 +29,20 @@ import {
   type SoundAction,
   type SoundSettings,
 } from '../sounds';
+import {
+  getNotificationPermission,
+  isVibrationSupported,
+  type NotificationSettings,
+} from '../notifications';
 import { PQ_ALGORITHM, type StoredDeviceIdentity } from '../crypto/pqe2ee';
 import type { BlockEntry, MuteEntry } from '../types';
 
-export type SettingsTab = 'sounds' | 'motion' | 'security' | 'privacy';
+export type SettingsTab = 'sounds' | 'notifications' | 'motion' | 'security' | 'privacy';
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
   soundSettings: SoundSettings;
+  notificationSettings: NotificationSettings;
   customMp3s: CustomMp3Sound[];
   animationsEnabled: boolean;
   deviceIdentity: StoredDeviceIdentity | null;
@@ -47,6 +55,10 @@ interface SettingsModalProps {
     algorithm: string;
   } | null;
   onUpdateSoundSettings: (next: SoundSettings) => void;
+  onUpdateNotificationSettings: (next: NotificationSettings) => void;
+  onEnablePushNotifications: () => Promise<{ ok: boolean; message: string }>;
+  onDisablePushNotifications: () => Promise<void>;
+  onTestPushNotification: () => Promise<void>;
   onUploadMp3: (file: File) => Promise<CustomMp3Sound>;
   onDeleteMp3: (id: string) => Promise<void>;
   onToggleAnimations: (enabled: boolean) => void;
@@ -62,6 +74,7 @@ interface SettingsModalProps {
 export function SettingsModal({
   initialTab = 'sounds',
   soundSettings,
+  notificationSettings,
   customMp3s,
   animationsEnabled,
   deviceIdentity,
@@ -69,6 +82,10 @@ export function SettingsModal({
   blocks,
   partnerSecurity,
   onUpdateSoundSettings,
+  onUpdateNotificationSettings,
+  onEnablePushNotifications,
+  onDisablePushNotifications,
+  onTestPushNotification,
   onUploadMp3,
   onDeleteMp3,
   onToggleAnimations,
@@ -84,10 +101,15 @@ export function SettingsModal({
   const [copiedFp, setCopiedFp] = useState(false);
   const [securityMsg, setSecurityMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [mp3Msg, setMp3Msg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pushMsg, setPushMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [pushBusy, setPushBusy] = useState(false);
   const [uploadingMp3, setUploadingMp3] = useState(false);
   const [rotating, setRotating] = useState(false);
   const keyFileInputRef = useRef<HTMLInputElement | null>(null);
   const mp3FileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const permState = getNotificationPermission();
+  const vibrationSupported = isVibrationSupported();
 
   const handlePresetChange = (action: SoundAction, presetId: string) => {
     const next: SoundSettings = {
@@ -123,6 +145,22 @@ export function SettingsModal({
     } finally {
       setUploadingMp3(false);
       if (mp3FileInputRef.current) mp3FileInputRef.current.value = '';
+    }
+  };
+
+  const handleTogglePush = async () => {
+    setPushBusy(true);
+    setPushMsg(null);
+    try {
+      if (notificationSettings.pushEnabled) {
+        await onDisablePushNotifications();
+        setPushMsg({ type: 'ok', text: 'Push & lock-screen notifications turned off.' });
+      } else {
+        const res = await onEnablePushNotifications();
+        setPushMsg({ type: res.ok ? 'ok' : 'err', text: res.message });
+      }
+    } finally {
+      setPushBusy(false);
     }
   };
 
@@ -192,7 +230,7 @@ export function SettingsModal({
         </div>
 
         {/* Settings Sub-Tabs */}
-        <div className="settings-tabs" role="tablist">
+        <div className="settings-tabs" role="tablist" style={{ flexWrap: 'wrap' }}>
           <button
             type="button"
             role="tab"
@@ -202,6 +240,16 @@ export function SettingsModal({
             id="settings-tab-sounds"
           >
             <Volume2 size={14} /> Sounds
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'notifications'}
+            className={`settings-tab-btn ${tab === 'notifications' ? 'active' : ''}`}
+            onClick={() => setTab('notifications')}
+            id="settings-tab-notifications"
+          >
+            <Bell size={14} /> Push
           </button>
           <button
             type="button"
@@ -283,10 +331,10 @@ export function SettingsModal({
             <div className="buzz-test-banner">
               <div>
                 <div className="settings-row-title" style={{ color: 'var(--buzz)' }}>
-                  Test BUZZ!! Sound &amp; Screen Shake
+                  Test BUZZ!! (Sound + Shake + Vibrate)
                 </div>
                 <div className="settings-row-sub">
-                  Preview your selected buzzer audio with full-screen shake
+                  Preview buzzer audio, screen shake, and device vibration
                 </div>
               </div>
               <button
@@ -447,6 +495,187 @@ export function SettingsModal({
               >
                 <RotateCcw size={13} /> Reset Defaults
               </button>
+              <button type="button" className="primary-btn" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* PUSH & LOCK-SCREEN NOTIFICATIONS TAB */}
+        {tab === 'notifications' && (
+          <div className="settings-panel">
+            <div className="settings-card-row">
+              <div>
+                <div className="settings-row-title">Push &amp; Lock-Screen Notifications</div>
+                <div className="settings-row-sub">
+                  Receive OS banner &amp; lock-screen alerts for messages, BUZZ!!, and friend requests
+                  (browser status: <strong>{permState}</strong>).
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`toggle-pill ${notificationSettings.pushEnabled && permState === 'granted' ? 'on' : ''}`}
+                disabled={pushBusy || permState === 'unsupported'}
+                onClick={handleTogglePush}
+                role="switch"
+                aria-checked={notificationSettings.pushEnabled && permState === 'granted'}
+                id="settings-push-toggle"
+              >
+                <Bell size={14} />
+                <span>
+                  {pushBusy
+                    ? '...'
+                    : notificationSettings.pushEnabled && permState === 'granted'
+                      ? 'Enabled'
+                      : 'Enable'}
+                </span>
+              </button>
+            </div>
+
+            {pushMsg && (
+              <p
+                role="status"
+                style={{
+                  margin: 0,
+                  fontSize: '0.78rem',
+                  fontWeight: 600,
+                  color: pushMsg.type === 'ok' ? 'var(--online)' : 'var(--buzz)',
+                }}
+              >
+                {pushMsg.text}
+              </p>
+            )}
+
+            <div className="settings-card-row">
+              <div>
+                <div className="settings-row-title">Show Friend Name on Lock Screen</div>
+                <div className="settings-row-sub">
+                  Message text is always hidden (E2EE). Turn off to also hide sender names on your lock screen.
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`toggle-pill ${notificationSettings.showSenderOnLockScreen ? 'on' : ''}`}
+                onClick={() =>
+                  onUpdateNotificationSettings({
+                    ...notificationSettings,
+                    showSenderOnLockScreen: !notificationSettings.showSenderOnLockScreen,
+                  })
+                }
+                role="switch"
+                aria-checked={notificationSettings.showSenderOnLockScreen}
+                id="settings-lockscreen-sender-toggle"
+              >
+                <span>{notificationSettings.showSenderOnLockScreen ? 'Shown' : 'Hidden'}</span>
+              </button>
+            </div>
+
+            <div className="settings-card-row">
+              <div>
+                <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Smartphone size={14} color="var(--brand)" /> Vibrate Device on BUZZ!!
+                </div>
+                <div className="settings-row-sub">
+                  {vibrationSupported
+                    ? 'Triggers rhythmic hardware vibration when buzzed (supported on this device).'
+                    : 'Your browser/device does not expose the Vibration API; screen shake & audio still play.'}
+                </div>
+              </div>
+              <button
+                type="button"
+                className={`toggle-pill ${notificationSettings.vibrateOnBuzz ? 'on' : ''}`}
+                onClick={() =>
+                  onUpdateNotificationSettings({
+                    ...notificationSettings,
+                    vibrateOnBuzz: !notificationSettings.vibrateOnBuzz,
+                  })
+                }
+                role="switch"
+                aria-checked={notificationSettings.vibrateOnBuzz}
+                id="settings-vibrate-toggle"
+              >
+                <span>{notificationSettings.vibrateOnBuzz ? 'On' : 'Off'}</span>
+              </button>
+            </div>
+
+            <div className="sound-actions-list">
+              <div className="sound-action-row">
+                <div className="sound-action-info">
+                  <div className="settings-row-title">Incoming Encrypted Messages</div>
+                  <div className="settings-row-sub">Push &amp; lock-screen alert when new messages arrive</div>
+                </div>
+                <button
+                  type="button"
+                  className={`toggle-pill ${notificationSettings.notifyMessages ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateNotificationSettings({
+                      ...notificationSettings,
+                      notifyMessages: !notificationSettings.notifyMessages,
+                    })
+                  }
+                >
+                  {notificationSettings.notifyMessages ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="sound-action-row">
+                <div className="sound-action-info">
+                  <div className="settings-row-title">BUZZ!! Alerts</div>
+                  <div className="settings-row-sub">High-priority vibrating lock-screen alert when buzzed</div>
+                </div>
+                <button
+                  type="button"
+                  className={`toggle-pill ${notificationSettings.notifyBuzz ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateNotificationSettings({
+                      ...notificationSettings,
+                      notifyBuzz: !notificationSettings.notifyBuzz,
+                    })
+                  }
+                >
+                  {notificationSettings.notifyBuzz ? 'On' : 'Off'}
+                </button>
+              </div>
+              <div className="sound-action-row">
+                <div className="sound-action-info">
+                  <div className="settings-row-title">Friend Requests</div>
+                  <div className="settings-row-sub">Alert when someone sends you a friend request</div>
+                </div>
+                <button
+                  type="button"
+                  className={`toggle-pill ${notificationSettings.notifyFriendRequests ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdateNotificationSettings({
+                      ...notificationSettings,
+                      notifyFriendRequests: !notificationSettings.notifyFriendRequests,
+                    })
+                  }
+                >
+                  {notificationSettings.notifyFriendRequests ? 'On' : 'Off'}
+                </button>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={onTestPushNotification}
+                id="settings-test-push-btn"
+              >
+                <Bell size={14} /> Test Lock-Screen Notification
+              </button>
+              <button type="button" className="buzz-btn" onClick={onTestBuzz}>
+                <BellRing size={14} /> Test BUZZ!! + Vibrate
+              </button>
+            </div>
+
+            <p className="settings-row-sub" style={{ margin: 0, lineHeight: 1.45 }}>
+              Tip for iPhone/iPad: tap <strong>Share → Add to Home Screen</strong> to install YaPoo!
+              Messenger as a PWA so iOS enables lock-screen Web Push notifications.
+            </p>
+
+            <div className="modal-actions">
               <button type="button" className="primary-btn" onClick={onClose}>
                 Done
               </button>
@@ -619,7 +848,7 @@ export function SettingsModal({
                 <BellOff size={14} color="var(--brand)" /> Muted Users ({mutes.length})
               </div>
               <div className="settings-row-sub" style={{ marginBottom: 8 }}>
-                Muted users will not trigger message chimes, custom MP3s, or BUZZ!! screen shakes.
+                Muted users will not trigger push notifications, message chimes, custom MP3s, vibration, or BUZZ!! screen shakes.
               </div>
               {mutes.length === 0 ? (
                 <div className="empty-group-hint" style={{ paddingLeft: 0 }}>
@@ -649,7 +878,7 @@ export function SettingsModal({
               </div>
               <div className="settings-row-sub" style={{ marginBottom: 8 }}>
                 Blocked users cannot send you friend requests, view your profile/status, DM you, or
-                appear in your rooms.
+                push notifications to your devices.
               </div>
               {blocks.length === 0 ? (
                 <div className="empty-group-hint" style={{ paddingLeft: 0 }}>

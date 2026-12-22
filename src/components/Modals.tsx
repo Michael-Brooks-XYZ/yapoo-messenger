@@ -364,3 +364,96 @@ export function EditProfileModal({ profile, onClose, onSave }: EditProfileModalP
     </div>
   );
 }
+
+interface EditFriendModalProps {
+  friendName: string;
+  friendScreenName: string;
+  currentNickname: string;
+  currentGroup: string;
+  onClose: () => void;
+  onSave: (nickname: string, group: string) => Promise<void>;
+}
+
+export function EditFriendModal({
+  friendName,
+  friendScreenName,
+  currentNickname,
+  currentGroup,
+  onClose,
+  onSave,
+}: EditFriendModalProps) {
+  const [nickname, setNickname] = useState(currentNickname);
+  const [group, setGroup] = useState(currentGroup || 'Friends');
+  const [busy, setBusy] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      await onSave(nickname.trim().slice(0, 60), group);
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Edit Friend Custom Name">
+      <div className="modal-card">
+        <div className="modal-header">
+          <h3 className="modal-title">Customize Friend Name</h3>
+          <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        <p className="settings-row-sub" style={{ margin: '0 0 12px' }}>
+          Set a custom nickname for <strong>{friendName}</strong>{' '}
+          {friendScreenName ? <code>({friendScreenName})</code> : null}. Leave blank to show their
+          default screen name.
+        </p>
+        <form onSubmit={handleSubmit}>
+          <div className="field-group">
+            <label className="field-label" htmlFor="edit-friend-nickname">
+              Custom Name (Nickname)
+            </label>
+            <input
+              id="edit-friend-nickname"
+              className="field-input"
+              maxLength={60}
+              placeholder={friendName}
+              value={nickname}
+              onChange={(e) => setNickname(e.target.value)}
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label" htmlFor="edit-friend-group">
+              Buddy Group
+            </label>
+            <select
+              id="edit-friend-group"
+              className="field-input"
+              value={group}
+              onChange={(e) => setGroup(e.target.value)}
+            >
+              {BUDDY_GROUPS.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-btn" disabled={busy}>
+              {busy ? 'Saving...' : 'Save Name'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+

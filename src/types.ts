@@ -175,3 +175,29 @@ export function makeDmId(uidA: string, uidB: string): string {
   const [first, second] = [uidA, uidB].sort();
   return `dm_${first}_${second}`;
 }
+
+export interface FriendDisplayInfo {
+  primaryName: string;
+  screenName: string;
+  realName: string;
+  hasCustomName: boolean;
+}
+
+export function resolveFriendDisplay(
+  buddy: BuddyEntry | null | undefined,
+  profile: UserProfile | null | undefined,
+  fallbackOwnCreatedName?: string
+): FriendDisplayInfo {
+  const custom = (buddy?.nickname || '').trim();
+  const realName = (profile?.displayName || '').trim();
+  const screenName = profile?.handle ? `@${profile.handle}` : '';
+  const fallback = (fallbackOwnCreatedName || '').trim();
+  const primaryName = custom || realName || screenName || fallback || 'Friend';
+  return {
+    primaryName,
+    screenName,
+    realName,
+    hasCustomName: Boolean(custom),
+  };
+}
+

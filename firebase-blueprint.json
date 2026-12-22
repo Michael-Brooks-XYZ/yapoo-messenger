@@ -163,20 +163,45 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["uid", "displayName", "updatedAt"]
+    },
+    "PushSubscription": {
+      "title": "Web Push Subscription (Server-Owned)",
+      "description": "W3C Web Push subscription stored and read strictly by the Express server via Firebase Admin SDK; all client reads/writes denied.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "endpoint": { "type": "string", "maxLength": 2048 },
+        "keys": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["uid", "endpoint", "keys", "updatedAt"]
+    },
+    "ServerVapidConfig": {
+      "title": "VAPID Keypair Config (Server-Owned)",
+      "description": "Persistent Web Push VAPID keypair managed strictly by server.js via Firebase Admin SDK; all client reads/writes denied.",
+      "type": "object",
+      "properties": {
+        "publicKey": { "type": "string", "maxLength": 256 },
+        "privateKey": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string" }
+      },
+      "required": ["publicKey", "privateKey", "createdAt"]
     }
   },
   "firestore": {
-    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable by self, accepted friends, or pending request counterparts." },
+    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable only by self or mutually accepted friends." },
     "/handleDirectory/{handle}": { "schema": "HandleLookup", "description": "Non-listable exact @handle -> UID lookup for private friend requests." },
     "/userKeys/{uid}": { "schema": "UserKeyBundle", "description": "Non-listable public ML-KEM-768 + ECDH P-256 identity keys." },
     "/friendRequests/{reqId}": { "schema": "FriendRequest", "description": "Pending friend requests with E2EE fingerprints." },
-    "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, E2EE-verified friend list entries." },
+    "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, E2EE-verified friend list entries (including custom nicknames and groups)." },
     "/mutes/{muteId}": { "schema": "ModerationEntry", "description": "Owner-private muted user entries." },
     "/blocks/{blockId}": { "schema": "ModerationEntry", "description": "Owner-private blocked user entries enforced server-side." },
     "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and friend-only 1:1 direct messages." },
     "/conversations/{conversationId}/keyBoxes/{recipientUid}": { "schema": "ConversationKeyBox", "description": "Hybrid PQ wrapped conversation keys." },
     "/conversations/{conversationId}/keyRequests/{uid}": { "schema": "ConversationKeyRequest", "description": "Pending conversation key requests." },
     "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory E2EE messages and BUZZ!!! alerts." },
-    "/conversations/{conversationId}/typing/{uid}": { "schema": "TypingIndicator", "description": "Real-time typing presence." }
+    "/conversations/{conversationId}/typing/{uid}": { "schema": "TypingIndicator", "description": "Real-time typing presence." },
+    "/pushSubscriptions/{subId}": { "schema": "PushSubscription", "description": "Server-owned W3C Web Push device subscriptions (client access denied)." },
+    "/serverConfig/{docId}": { "schema": "ServerVapidConfig", "description": "Server-owned VAPID keypair config (client access denied)." }
   }
 }

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Ban,
+  Bell,
   BellOff,
   BellRing,
   Check,
@@ -26,6 +27,7 @@ import {
   STATUS_META,
   formatShortTime,
   isProfileOnline,
+  resolveFriendDisplay,
   type BuddyEntry,
   type Conversation,
   type FriendRequest,
@@ -52,6 +54,7 @@ interface BuddySidebarProps {
   activeConversationId: string | null;
   unreadCounts: Record<string, number>;
   soundEnabled: boolean;
+  pushEnabled: boolean;
   animationsEnabled: boolean;
   myKeyFingerprint: string | null;
   onToggleSound: () => void;
@@ -65,6 +68,7 @@ interface BuddySidebarProps {
   onStartDm: (targetProfile: UserProfile) => void;
   onReviewFriendRequest: (req: FriendRequest) => void;
   onCancelOutgoingRequest: (req: FriendRequest) => void;
+  onEditFriend: (entry: BuddyEntry, profile: UserProfile | null) => void;
   onToggleMute: (targetUid: string, targetName: string) => void;
   onBlockUser: (targetUid: string, targetName: string) => void;
   onRemoveBuddy: (buddyId: string) => void;
@@ -89,6 +93,7 @@ export function BuddySidebar({
   activeConversationId,
   unreadCounts,
   soundEnabled,
+  pushEnabled,
   animationsEnabled,
   myKeyFingerprint,
   onToggleSound,
@@ -102,6 +107,7 @@ export function BuddySidebar({
   onStartDm,
   onReviewFriendRequest,
   onCancelOutgoingRequest,
+  onEditFriend,
   onToggleMute,
   onBlockUser,
   onRemoveBuddy,
@@ -136,6 +142,7 @@ export function BuddySidebar({
   };
 
   const q = search.trim().toLowerCase();
+  const buddiesByContactUid = new Map(buddies.map((b) => [b.contactUid, b]));
 
   const filteredRooms = rooms.filter(
     (r) => !q || r.name.toLowerCase().includes(q) || r.topic.toLowerCase().includes(q)
@@ -149,10 +156,11 @@ export function BuddySidebar({
     }))
     .filter(({ entry, profile }) => {
       if (!q) return true;
-      const name = (entry.nickname || profile?.displayName || '').toLowerCase();
+      const info = resolveFriendDisplay(entry, profile);
       return (
-        name.includes(q) ||
-        (profile?.handle || '').toLowerCase().includes(q) ||
+        info.primaryName.toLowerCase().includes(q) ||
+        info.realName.toLowerCase().includes(q) ||
+        info.screenName.toLowerCase().includes(q) ||
         entry.group.toLowerCase().includes(q)
       );
     });
@@ -170,8 +178,17 @@ export function BuddySidebar({
       if (otherUid && blockedUids.has(otherUid)) return false;
       if (!q) return true;
       const other = otherUid ? profilesMap.get(otherUid) : null;
-      const label = (other?.displayName || dm.name).toLowerCase();
-      return label.includes(q);
+      const buddy = otherUid ? buddiesByContactUid.get(otherUid) : null;
+      const info = resolveFriendDisplay(
+        buddy,
+        other,
+        dm.ownerId === myProfile?.uid ? dm.name : undefined
+      );
+      return (
+        info.primaryName.toLowerCase().includes(q) ||
+        info.realName.toLowerCase().includes(q) ||
+        info.screenName.toLowerCase().includes(q)
+      );
     })
     .sort((a, b) => (b.lastMessageAt?.toMillis() || 0) - (a.lastMessageAt?.toMillis() || 0));
 
@@ -259,6 +276,23 @@ export function BuddySidebar({
         )}
 
         <div className="mobile-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Push &amp; Lock-Screen Alerts</div>
+              <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                {pushEnabled ? 'Push alerts & buzz vibration active' : 'Enable lock-screen alerts & vibration'}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => onOpenSettings('notifications')}
+              id="mobile-push-settings-btn"
+            >
+              <Bell size={14} /> {pushEnabled ? 'Manage' : 'Enable'}
+            </button>
+          </div>
+
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <div>
               <div style={{ fontWeight: 700, fontSize: '0.9rem' }}>Sounds &amp; Custom MP3s</div>
@@ -352,7 +386,8 @@ export function BuddySidebar({
     profile: UserProfile | null,
     isOnline: boolean
   ) => {
-    const label = entry.nickname || profile?.displayName || 'Friend';
+    const info = resolveFriendDisplay(entry, profile);
+    const label = info.primaryName;
     const isMuted = mutedUids.has(entry.contactUid);
     const fallbackProfile: UserProfile = profile || {
       uid: entry.contactUid,
@@ -364,6 +399,12 @@ export function BuddySidebar({
       lastSeenAt: null,
       createdAt: null,
     };
+    const subStatus =
+      isOnline && profile
+        ? profile.statusMessage || STATUS_META[profile.status].label
+        : 'Offline';
+    const subLine = info.screenName ? `${info.screenName} · ${subStatus}` : subStatus;
+
     return (
       <div
         key={entry.id}
@@ -412,15 +453,19 @@ export function BuddySidebar({
               </span>
               <span className="item-time">{entry.group}</span>
             </div>
-            <div className="item-sub">
-              {isOnline && profile
-                ? profile.statusMessage || STATUS_META[profile.status].label
-                : 'Offline'}
-            </div>
+            <div className="item-sub">{subLine}</div>
           </div>
         </button>
 
         <div className="row-quick-actions">
+          <button
+            type="button"
+            className="row-mini-btn"
+            title="Set custom name / group"
+            onClick={() => onEditFriend(entry, profile)}
+          >
+            <Pencil size={12} />
+          </button>
           <button
             type="button"
             className="row-mini-btn"
@@ -651,10 +696,19 @@ export function BuddySidebar({
                   sortedDms.map((dm) => {
                     const otherUid = dm.participantIds.find((id) => id !== myProfile?.uid);
                     const other = otherUid ? profilesMap.get(otherUid) : null;
-                    const displayName = other?.displayName || dm.name || 'Direct Chat';
+                    const buddy = otherUid ? buddiesByContactUid.get(otherUid) : null;
+                    const info = resolveFriendDisplay(
+                      buddy,
+                      other,
+                      dm.ownerId === myProfile?.uid ? dm.name : undefined
+                    );
+                    const displayName = info.primaryName;
                     const online = other ? isProfileOnline(other) : false;
                     const unread = unreadCounts[dm.id] || 0;
                     const isMuted = otherUid ? mutedUids.has(otherUid) : false;
+                    const previewLine =
+                      dm.lastMessageText ||
+                      (info.screenName ? `${info.screenName} · Encrypted chat` : 'Post-quantum encrypted chat');
                     return (
                       <button
                         key={dm.id}
@@ -671,15 +725,28 @@ export function BuddySidebar({
                         />
                         <div className="item-body">
                           <div className="item-top">
-                            <span className="item-title" style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                            <span
+                              className="item-title"
+                              style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            >
                               <span>{displayName}</span>
+                              {info.screenName && info.screenName !== displayName && (
+                                <span
+                                  style={{
+                                    fontFamily: 'var(--font-mono)',
+                                    fontSize: '0.68rem',
+                                    fontWeight: 500,
+                                    color: 'var(--text-muted)',
+                                  }}
+                                >
+                                  {info.screenName}
+                                </span>
+                              )}
                               {isMuted && <BellOff size={11} color="var(--text-muted)" />}
                             </span>
                             <span className="item-time">{formatShortTime(dm.lastMessageAt)}</span>
                           </div>
-                          <div className="item-sub">
-                            {dm.lastMessageText || 'Post-quantum encrypted chat'}
-                          </div>
+                          <div className="item-sub">{previewLine}</div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}
                       </button>

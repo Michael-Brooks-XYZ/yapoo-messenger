@@ -686,6 +686,15 @@ service cloud.firestore {
       }
     }
 
+    // Server-owned Web Push subscriptions & VAPID keys (managed strictly by Admin SDK in server.js)
+    match /pushSubscriptions/{subId} {
+      allow read, write: if false;
+    }
+
+    match /serverConfig/{docId} {
+      allow read, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
