@@ -85,8 +85,10 @@ button {
 .app-shell {
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: var(--app-vvh, 100dvh);
+  max-height: var(--app-vvh, 100dvh);
   width: 100%;
+  overflow: hidden;
   background: linear-gradient(180deg, #ece8f5 0%, #f5f3fa 100%);
   position: relative;
 }
@@ -103,6 +105,7 @@ button {
   flex-direction: column;
   width: 100%;
   height: 100%;
+  min-height: 0;
   background: var(--surface);
   overflow: hidden;
   position: relative;
@@ -111,7 +114,7 @@ button {
 .app-shell.preview-mobile .app-frame {
   width: 412px;
   max-width: 100%;
-  height: min(840px, calc(100dvh - 32px));
+  height: min(840px, calc(var(--app-vvh, 100dvh) - 32px));
   border-radius: 28px;
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-lg);
@@ -990,7 +993,10 @@ button {
 /* Message Stream */
 .messages-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -1133,17 +1139,53 @@ button {
   animation: buzz-badge-pop 0.36s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-/* Typing Bar */
+/* Typing Bar & New Messages Notification */
 .typing-bar {
-  min-height: 24px;
-  padding: 2px 20px 6px;
+  min-height: 28px;
+  padding: 4px 16px 6px;
   font-size: 0.76rem;
   color: var(--brand);
   font-weight: 600;
   display: flex;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 10px;
   flex-shrink: 0;
+  background: var(--surface);
+}
+
+.typing-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.new-messages-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--brand);
+  background: linear-gradient(180deg, #6c36ad 0%, #55268c 100%);
+  color: #ffffff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  box-shadow: 0 2px 8px rgba(91, 45, 144, 0.24);
+  cursor: pointer;
+  flex-shrink: 0;
+  animation: msg-pop-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: filter 0.14s ease, transform 0.12s ease;
+}
+
+.new-messages-pill:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.new-messages-pill:active {
+  transform: scale(0.96);
 }
 
 .typing-dots {
@@ -1174,11 +1216,15 @@ button {
 
 /* Composer */
 .composer-area {
-  padding: 10px 16px 14px;
+  padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   background: var(--surface-tint);
   border-top: 1px solid var(--border);
   position: relative;
   flex-shrink: 0;
+}
+
+html.keyboard-open .composer-area {
+  padding-bottom: 8px;
 }
 
 @keyframes popover-pop {
@@ -1866,6 +1912,21 @@ button {
 }
 
 @media (max-width: 767px) {
+  html,
+  body {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
+  .app-shell {
+    position: fixed;
+    top: var(--app-vvt, 0px);
+    left: 0;
+    right: 0;
+    height: var(--app-vvh, 100dvh);
+    max-height: var(--app-vvh, 100dvh);
+  }
+
   .view-toggle {
     display: none;
   }
@@ -1876,9 +1937,21 @@ button {
 
   .app-shell.preview-mobile .app-frame {
     width: 100%;
-    height: 100dvh;
+    height: 100%;
     border-radius: 0;
     border: none;
+  }
+
+  html.keyboard-open .topbar {
+    padding: 6px 12px;
+  }
+
+  html.keyboard-open .chat-header {
+    padding: 7px 12px;
+  }
+
+  html.keyboard-open .messages-scroll {
+    padding: 12px 12px;
   }
 }
 

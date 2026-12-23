@@ -492,13 +492,40 @@ export function App() {
     [showToast]
   );
 
-  // Track viewport resize cleanly
+  // Track viewport resize & mobile virtual keyboard visualViewport cleanly
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
-    const update = () => setIsNarrowViewport(mq.matches);
-    update();
-    mq.addEventListener('change', update);
-    return () => mq.removeEventListener('change', update);
+    const updateNarrow = () => setIsNarrowViewport(mq.matches);
+    updateNarrow();
+    mq.addEventListener('change', updateNarrow);
+
+    const root = document.documentElement;
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      if (vv) {
+        root.style.setProperty('--app-vvh', `${Math.round(vv.height)}px`);
+        root.style.setProperty('--app-vvt', `${Math.max(0, Math.round(vv.offsetTop))}px`);
+        const keyboardOpen = window.innerHeight - vv.height > 110;
+        root.classList.toggle('keyboard-open', keyboardOpen);
+      } else {
+        root.style.setProperty('--app-vvh', `${window.innerHeight}px`);
+        root.style.setProperty('--app-vvt', '0px');
+        root.classList.remove('keyboard-open');
+      }
+    };
+
+    syncVisualViewport();
+    window.addEventListener('resize', syncVisualViewport);
+    window.visualViewport?.addEventListener('resize', syncVisualViewport);
+    window.visualViewport?.addEventListener('scroll', syncVisualViewport);
+
+    return () => {
+      mq.removeEventListener('change', updateNarrow);
+      window.removeEventListener('resize', syncVisualViewport);
+      window.visualViewport?.removeEventListener('resize', syncVisualViewport);
+      window.visualViewport?.removeEventListener('scroll', syncVisualViewport);
+      root.classList.remove('keyboard-open');
+    };
   }, []);
 
   // Normalize 127.0.0.1 -> localhost on initial load for Firebase Auth compatibility

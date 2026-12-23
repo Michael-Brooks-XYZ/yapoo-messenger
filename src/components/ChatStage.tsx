@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
   ArrowLeft,
   Ban,
   BellOff,
@@ -135,6 +136,13 @@ export function ChatStage({
     name: string;
   } | null>(null);
 
+  // Smart auto-scroll & scrolled-up new messages indicator
+  const [pendingNewCount, setPendingNewCount] = useState(0);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef(true);
+  const lastTrackedConvIdRef = useRef<string | null>(null);
+  const lastTrackedMsgIdRef = useRef<string | null>(null);
+
   // P2P Optimized Photo/Media attachment state
   const [rawSelectedFile, setRawSelectedFile] = useState<File | null>(null);
   const [qualityMode, setQualityMode] = useState<ImageOptimizeQuality>('balanced');
@@ -150,17 +158,114 @@ export function ChatStage({
   const buddyUids = new Set(buddies.map((b) => b.contactUid));
   const visibleMessages = messages.filter((m) => !blockedUids.has(m.senderId));
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [visibleMessages.length, activeConversation?.id]);
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const el = messagesScrollRef.current;
+    if (el) {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior });
+    }
+    isNearBottomRef.current = true;
+    setPendingNewCount(0);
+  }, []);
 
+  const handleMessagesScroll = useCallback(() => {
+    const el = messagesScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distanceFromBottom <= 80;
+    isNearBottomRef.current = nearBottom;
+    if (nearBottom) {
+      setPendingNewCount(0);
+    }
+  }, []);
+
+  // Reset UI & scroll tracking whenever switching conversations
   useEffect(() => {
     setShowEmoticons(false);
     setSenderMenu(null);
     setRawSelectedFile(null);
     setPendingMedia(null);
     setMediaError('');
+    setPendingNewCount(0);
+    isNearBottomRef.current = true;
+    lastTrackedConvIdRef.current = activeConversation?.id || null;
+    lastTrackedMsgIdRef.current = null;
   }, [activeConversation?.id]);
+
+  // Smart auto-scroll on new messages vs notify when user manually scrolled up
+  useEffect(() => {
+    const convId = activeConversation?.id || null;
+    if (!convId) return;
+
+    if (lastTrackedConvIdRef.current !== convId) {
+      lastTrackedConvIdRef.current = convId;
+      lastTrackedMsgIdRef.current = null;
+      isNearBottomRef.current = true;
+      setPendingNewCount(0);
+    }
+
+    if (visibleMessages.length === 0) {
+      lastTrackedMsgIdRef.current = null;
+      return;
+    }
+
+    const latestMsg = visibleMessages[visibleMessages.length - 1];
+    const prevId = lastTrackedMsgIdRef.current;
+
+    // Initial load of messages for this conversation -> jump cleanly to bottom
+    if (!prevId) {
+      lastTrackedMsgIdRef.current = latestMsg.id;
+      window.requestAnimationFrame(() => scrollToBottom('auto'));
+      return;
+    }
+
+    if (latestMsg.id === prevId) {
+      return;
+    }
+
+    const prevIdx = visibleMessages.findIndex((m) => m.id === prevId);
+    lastTrackedMsgIdRef.current = latestMsg.id;
+
+    if (prevIdx === -1) {
+      if (isNearBottomRef.current) {
+        window.requestAnimationFrame(() => scrollToBottom('auto'));
+      }
+      return;
+    }
+
+    const newlyArrived = visibleMessages.slice(prevIdx + 1);
+    const includesMyMessage = newlyArrived.some((m) => m.senderId === myProfile?.uid);
+
+    if (isNearBottomRef.current || includesMyMessage) {
+      window.requestAnimationFrame(() => scrollToBottom('smooth'));
+    } else {
+      const incomingCount = newlyArrived.filter((m) => m.senderId !== myProfile?.uid).length;
+      if (incomingCount > 0) {
+        setPendingNewCount((prev) => prev + incomingCount);
+      }
+    }
+  }, [visibleMessages, activeConversation?.id, myProfile?.uid, scrollToBottom]);
+
+  // Keep latest messages visible above the mobile virtual keyboard when keyboard opens/resizes
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv || !activeConversation?.id) return;
+    let timerId: number | null = null;
+    const onViewportResize = () => {
+      if (!isNearBottomRef.current) return;
+      window.requestAnimationFrame(() => scrollToBottom('auto'));
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        if (isNearBottomRef.current) scrollToBottom('auto');
+      }, 150);
+    };
+    vv.addEventListener('resize', onViewportResize);
+    return () => {
+      vv.removeEventListener('resize', onViewportResize);
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [activeConversation?.id, scrollToBottom]);
 
   const getConversationMeta = (conv: Conversation) => {
     if (conv.type === 'room') {
@@ -616,7 +721,13 @@ export function ChatStage({
       )}
 
       {/* Real-Time Message Stream */}
-      <div className="messages-scroll" role="log" aria-live="polite">
+      <div
+        ref={messagesScrollRef}
+        onScroll={handleMessagesScroll}
+        className="messages-scroll"
+        role="log"
+        aria-live="polite"
+      >
         {!hasEncryptionKey && (
           <div
             style={{
@@ -786,6 +897,9 @@ export function ChatStage({
                               src={msg.mediaPayload.dataUrl}
                               alt={msg.mediaPayload.caption || 'Encrypted P2P photo'}
                               className="p2p-photo-thumb"
+                              onLoad={() => {
+                                if (isNearBottomRef.current) scrollToBottom('auto');
+                              }}
                             />
                           </button>
                         ) : (
@@ -885,25 +999,40 @@ export function ChatStage({
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Live Typing Indicator */}
+      {/* Live Typing Indicator & Scrolled-Up New Messages Notification */}
       <div className="typing-bar" aria-live="polite">
-        {typingUsers.filter((t) => !blockedUids.has(t.uid)).length > 0 && (
-          <>
-            <span className="typing-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
+        <div className="typing-bar-left">
+          {typingUsers.filter((t) => !blockedUids.has(t.uid)).length > 0 && (
+            <>
+              <span className="typing-dots" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </span>
+              <span>
+                {typingUsers.filter((t) => !blockedUids.has(t.uid)).length === 1
+                  ? `${typingUsers.filter((t) => !blockedUids.has(t.uid))[0].displayName} is typing...`
+                  : `${typingUsers
+                      .filter((t) => !blockedUids.has(t.uid))
+                      .map((t) => t.displayName)
+                      .slice(0, 2)
+                      .join(', ')} are typing...`}
+              </span>
+            </>
+          )}
+        </div>
+        {pendingNewCount > 0 && (
+          <button
+            type="button"
+            className="new-messages-pill"
+            onClick={() => scrollToBottom('smooth')}
+            id="new-messages-jump-btn"
+          >
+            <ArrowDown size={13} />
             <span>
-              {typingUsers.filter((t) => !blockedUids.has(t.uid)).length === 1
-                ? `${typingUsers.filter((t) => !blockedUids.has(t.uid))[0].displayName} is typing...`
-                : `${typingUsers
-                    .filter((t) => !blockedUids.has(t.uid))
-                    .map((t) => t.displayName)
-                    .slice(0, 2)
-                    .join(', ')} are typing...`}
+              {pendingNewCount} new {pendingNewCount === 1 ? 'message' : 'messages'}
             </span>
-          </>
+          </button>
         )}
       </div>
 
@@ -1073,6 +1202,14 @@ export function ChatStage({
                   : 'Waiting for post-quantum key exchange...'
             }
             value={draft}
+            onFocus={() => {
+              if (isNearBottomRef.current) {
+                window.requestAnimationFrame(() => scrollToBottom('auto'));
+                window.setTimeout(() => {
+                  if (isNearBottomRef.current) scrollToBottom('auto');
+                }, 220);
+              }
+            }}
             onChange={(e) => {
               setDraft(e.target.value);
               if (e.target.value.trim()) {
