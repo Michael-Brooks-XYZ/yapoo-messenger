@@ -12,7 +12,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.disable('x-powered-by');
 app.use(express.json({ limit: '64kb' }));
+
+const GITHUB_RELEASE_REPO = (process.env.YAPOO_GITHUB_REPO || 'Michael-Brooks-XYZ/yapoo-messenger').trim();
+const RELEASE_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedReleaseInfo = null;
+let cachedReleaseAt = 0;
 
 function loadFirebaseConfig() {
   let fileConfig = {};
@@ -113,23 +119,64 @@ function hashSubId(uid, endpoint) {
   return crypto.createHash('sha256').update(`${uid}|${endpoint}`).digest('hex').slice(0, 40);
 }
 
-async function verifyCaller(req, res) {
-  if (!adminAuth) {
-    res.status(503).json({ error: 'Token verification unavailable on this host.' });
-    return null;
-  }
-  const authHeader = req.headers.authorization || '';
-  const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    res.status(401).json({ error: 'Missing Bearer ID token.' });
-    return null;
-  }
+function sendHiddenNotFound(res) {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  return res.status(404).type('text/plain').send('Not Found');
+}
+
+function isSameOriginHeader(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
   try {
-    return await adminAuth.verifyIdToken(match[1]);
+    const parsed = new URL(origin);
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+    return Boolean(reqHost) && parsed.host === reqHost;
   } catch {
-    res.status(401).json({ error: 'Invalid or expired ID token.' });
+    return false;
+  }
+}
+
+async function fetchLatestGitHubRelease() {
+  const now = Date.now();
+  if (cachedReleaseInfo && now - cachedReleaseAt < RELEASE_CACHE_TTL_MS) {
+    return cachedReleaseInfo;
+  }
+  const resp = await fetch(`https://api.github.com/repos/${GITHUB_RELEASE_REPO}/releases/latest`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'YaPoo-Messenger-Server',
+    },
+  });
+  if (!resp.ok) {
+    if (cachedReleaseInfo) return cachedReleaseInfo;
     return null;
   }
+  const data = await resp.json();
+  const tagName = String(data.tag_name || '').trim();
+  const version = tagName.replace(/^v/i, '');
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+  const apkAsset =
+    assets.find(
+      (a) =>
+        a &&
+        typeof a.name === 'string' &&
+        a.name.toLowerCase().endsWith('.apk') &&
+        typeof a.browser_download_url === 'string'
+    ) || null;
+  const info = {
+    tagName,
+    version,
+    publishedAt: String(data.published_at || ''),
+    releaseUrl: String(data.html_url || `https://github.com/${GITHUB_RELEASE_REPO}/releases`),
+    apkUrl: apkAsset ? String(apkAsset.browser_download_url) : '',
+    apkName: apkAsset ? String(apkAsset.name) : '',
+    apkSize: apkAsset && typeof apkAsset.size === 'number' ? apkAsset.size : 0,
+    notes: String(data.body || '').slice(0, 600),
+  };
+  cachedReleaseInfo = info;
+  cachedReleaseAt = now;
+  return info;
 }
 
 function isValidPushSubscription(sub) {
@@ -153,21 +200,40 @@ function isValidPushSubscription(sub) {
 app.use((_req, res, next) => {
   res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
 });
 
-app.get('/api/health', (_req, res) => {
-  res.json({
-    status: 'ok',
-    app: 'YaPoo Messenger',
-    uptimeSeconds: Math.floor(process.uptime()),
-    timestamp: new Date().toISOString(),
-  });
+// Strict private API firewall: NO API endpoint is publicly visible or accessible.
+// Unauthenticated, cross-origin, or direct-browser probes receive a plain 404 Not Found.
+app.use('/api', async (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+
+  if (!isSameOriginHeader(req)) {
+    return sendHiddenNotFound(res);
+  }
+  if (req.headers['x-yapoo-client'] !== 'app') {
+    return sendHiddenNotFound(res);
+  }
+  if (!adminAuth) {
+    return sendHiddenNotFound(res);
+  }
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match) {
+    return sendHiddenNotFound(res);
+  }
+  try {
+    req.yapooUser = await adminAuth.verifyIdToken(match[1]);
+    return next();
+  } catch {
+    return sendHiddenNotFound(res);
+  }
 });
 
 app.get('/api/version', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   const versionFile = path.join(__dirname, 'dist', 'version.json');
   if (fs.existsSync(versionFile)) {
     try {
@@ -183,39 +249,20 @@ app.get('/api/version', (_req, res) => {
   return res.json({ version: 'dev', builtAt: '' });
 });
 
-app.get('/api/config', (_req, res) => {
-  res.json(firebaseConfig);
-});
-
-// Safe pre-login invite preview: returns ONLY inviter's first-facing display name and validity (never emails/UIDs)
-app.get('/api/invite/preview', async (req, res) => {
-  const code = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
-  if (!/^[A-Z0-9_-]{10,32}$/.test(code)) {
-    return res.status(400).json({ valid: false });
-  }
-  if (!adminDb) {
-    return res.json({ valid: true, inviterName: 'a friend', status: 'pending' });
-  }
+app.get('/api/updates/latest', async (_req, res) => {
   try {
-    const snap = await adminDb.doc(`invitations/${code}`).get();
-    if (!snap.exists) {
-      return res.json({ valid: false });
+    const info = await fetchLatestGitHubRelease();
+    if (!info) {
+      return res.json({ available: false });
     }
-    const data = snap.data() || {};
-    return res.json({
-      valid: data.status === 'pending',
-      status: String(data.status || 'pending'),
-      inviterName: String(data.inviterName || 'a friend').slice(0, 60),
-    });
+    return res.json({ available: true, ...info });
   } catch {
-    return res.json({ valid: true, inviterName: 'a friend', status: 'pending' });
+    return res.json({ available: false });
   }
 });
 
 // Self-hosted Docker bootstrap: ONLY works if the database has 0 users so the very first owner isn't locked out
 app.post('/api/invite/bootstrap', async (req, res) => {
-  const decoded = await verifyCaller(req, res);
-  if (!decoded) return;
   if (!adminDb) {
     return res.status(503).json({ error: 'Bootstrap unavailable without server credentials.' });
   }
@@ -257,8 +304,7 @@ app.get('/api/push/vapid-public-key', async (_req, res) => {
 });
 
 app.post('/api/push/subscribe', async (req, res) => {
-  const decoded = await verifyCaller(req, res);
-  if (!decoded) return;
+  const decoded = req.yapooUser;
 
   const { subscription } = req.body || {};
   if (!isValidPushSubscription(subscription)) {
@@ -296,8 +342,7 @@ app.post('/api/push/subscribe', async (req, res) => {
 });
 
 app.post('/api/push/unsubscribe', async (req, res) => {
-  const decoded = await verifyCaller(req, res);
-  if (!decoded) return;
+  const decoded = req.yapooUser;
 
   const endpoint = typeof req.body?.endpoint === 'string' ? req.body.endpoint : '';
   if (endpoint) {
@@ -311,8 +356,7 @@ app.post('/api/push/unsubscribe', async (req, res) => {
 });
 
 app.post('/api/push/notify', async (req, res) => {
-  const decoded = await verifyCaller(req, res);
-  if (!decoded) return;
+  const decoded = req.yapooUser;
 
   const body = req.body || {};
   const rawRecipients = Array.isArray(body.recipientUids) ? body.recipientUids : [];
@@ -434,14 +478,30 @@ app.post('/api/push/notify', async (req, res) => {
 });
 
 app.post('/api/me/verify', async (req, res) => {
-  const decoded = await verifyCaller(req, res);
-  if (!decoded) return;
+  const decoded = req.yapooUser;
   return res.json({
     verified: true,
     uid: decoded.uid,
     name: decoded.name || null,
     picture: decoded.picture || null,
   });
+});
+
+// Hide any unknown /api/* route cleanly
+app.use('/api', (_req, res) => sendHiddenNotFound(res));
+
+// Never expose internal manifests, configs, or source maps statically
+app.use((req, res, next) => {
+  const lowerPath = req.path.toLowerCase();
+  if (
+    lowerPath === '/version.json' ||
+    lowerPath.endsWith('.map') ||
+    lowerPath.includes('firebase-applet-config') ||
+    lowerPath.startsWith('/.env')
+  ) {
+    return sendHiddenNotFound(res);
+  }
+  return next();
 });
 
 const distDir = path.join(__dirname, 'dist');
@@ -456,9 +516,9 @@ app.use(
   })
 );
 
-app.get('*', (req, res, next) => {
-  if (req.path.startsWith('/api/')) {
-    return next();
+app.get('*', (req, res) => {
+  if (req.path.startsWith('/api')) {
+    return sendHiddenNotFound(res);
   }
   const indexFile = path.join(distDir, 'index.html');
   if (fs.existsSync(indexFile)) {

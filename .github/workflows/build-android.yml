@@ -36,10 +36,22 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare consistent release signing keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.YAPOO_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "${RUNNER_TEMP}/yapoo-release.jks"
+            echo "YAPOO_KEYSTORE_PATH=${RUNNER_TEMP}/yapoo-release.jks" >> "$GITHUB_ENV"
+          fi
+
       - name: Build installable Android APK
         working-directory: android
         env:
           INPUT_URL: ${{ github.event.inputs.app_url }}
+          YAPOO_KEYSTORE_PASSWORD: ${{ secrets.YAPOO_KEYSTORE_PASSWORD }}
+          YAPOO_KEY_ALIAS: ${{ secrets.YAPOO_KEY_ALIAS }}
+          YAPOO_KEY_PASSWORD: ${{ secrets.YAPOO_KEY_PASSWORD }}
         run: |
           if [ -n "$INPUT_URL" ]; then
             gradle :app:assembleRelease -PYAPOO_APP_URL="$INPUT_URL" --no-daemon
@@ -47,6 +59,7 @@ jobs:
             gradle :app:assembleRelease --no-daemon
           fi
           cp app/build/outputs/apk/release/app-release.apk ../yapoo-messenger-android.apk
+          rm -f "${RUNNER_TEMP}/yapoo-release.jks"
           ls -lh ../yapoo-messenger-android.apk
 
       - name: Upload downloadable APK artifact

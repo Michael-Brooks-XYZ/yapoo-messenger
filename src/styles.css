@@ -3264,3 +3264,144 @@ html.keyboard-open .composer-area {
   color: var(--text-secondary);
   line-height: 1.55;
 }
+
+/* === Advanced Settings: Server Switcher, Danger Warning & GitHub APK Updater === */
+.server-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 560px) {
+  .server-mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.server-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1.5px solid var(--border-soft);
+  background: var(--surface-card);
+  color: var(--ink-main);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.server-mode-card:hover {
+  border-color: var(--brand-purple);
+}
+
+.server-mode-card.active {
+  border-color: var(--brand-purple);
+  background: rgba(91, 45, 144, 0.09);
+  box-shadow: 0 0 0 2px rgba(91, 45, 144, 0.14);
+}
+
+.server-mode-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+
+.server-mode-sub {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.danger-warning-box {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1.5px solid #dc2626;
+  background: rgba(220, 38, 38, 0.08);
+  color: #991b1b;
+  font-size: 0.79rem;
+  line-height: 1.45;
+}
+
+.danger-warning-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  color: #b91c1c;
+}
+
+.danger-warning-box p {
+  margin: 0 0 10px;
+}
+
+.danger-ack-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #7f1d1d;
+}
+
+.danger-ack-label input {
+  margin-top: 2px;
+  accent-color: #dc2626;
+}
+
+.server-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.update-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.native-update-progress-box {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: rgba(91, 45, 144, 0.08);
+  border: 1px solid rgba(91, 45, 144, 0.2);
+}
+
+.native-update-progress-text {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--brand-purple-dark);
+  margin-bottom: 6px;
+}
+
+.native-update-bar {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(91, 45, 144, 0.16);
+  overflow: hidden;
+}
+
+.native-update-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #5b2d90, #8b5cf6);
+  transition: width 0.2s ease;
+}
+
+@keyframes spinIcon {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.spin-icon {
+  animation: spinIcon 0.9s linear infinite;
+}

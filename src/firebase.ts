@@ -1,13 +1,16 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signOut as firebaseSignOut,
   type User,
 } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
+import { isAndroidNativeApp } from './nativeBridge';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -81,6 +84,7 @@ export function isEmbeddedPreview(): boolean {
 
 export interface SignInResult {
   user: User | null;
+  pendingAndroidAuth?: boolean;
   needsStandaloneBrowser?: boolean;
   errorMessage?: string;
 }
@@ -93,6 +97,14 @@ const POPUP_FALLBACK_CODES = new Set([
 ]);
 
 export async function signInWithGoogle(): Promise<SignInResult> {
+  // Inside our native Android app, Google requires OAuth to run in the system sign-in sheet
+  // rather than an embedded WebView; once complete, Android hands the credential back immediately.
+  if (isAndroidNativeApp() && window.YaPooAndroid?.startGoogleSignIn) {
+    const authUrl = `${window.location.origin}/?android_auth=1`;
+    window.YaPooAndroid.startGoogleSignIn(authUrl);
+    return { user: null, pendingAndroidAuth: true };
+  }
+
   const standaloneUrl = new URL(window.location.href);
   if (standaloneUrl.hostname === '127.0.0.1') {
     standaloneUrl.hostname = 'localhost';
@@ -117,13 +129,56 @@ export async function signInWithGoogle(): Promise<SignInResult> {
         needsStandaloneBrowser: true,
         errorMessage:
           code === 'auth/unauthorized-domain'
-            ? 'This domain is still finishing Google Sign-In authorization. Wait a moment and reload, or open in a standalone browser tab.'
+            ? 'This server domain is not authorized for Google Sign-In in Firebase yet.'
             : 'Google Sign-In popup could not open here. Open YaPoo Messenger in a full browser tab to sign in.',
       };
     }
     return {
       user: null,
       errorMessage: message || 'Unable to sign in with Google right now.',
+    };
+  }
+}
+
+/** Completes sign-in inside the native Android WebView using the credential handed back by Android. */
+export async function completeAndroidGoogleSignIn(
+  idToken: string,
+  accessToken: string
+): Promise<User> {
+  const cred = GoogleAuthProvider.credential(idToken || null, accessToken || null);
+  const res = await signInWithCredential(auth, cred);
+  return res.user;
+}
+
+/** Runs inside the brief Android system sign-in sheet (?android_auth=1) and hands tokens right back to the app. */
+export async function runAndroidAuthSheetSignIn(): Promise<{ redirected: boolean; error?: string }> {
+  try {
+    const redirectRes = await getRedirectResult(auth).catch(() => null);
+    const result =
+      redirectRes ||
+      (await signInWithPopup(
+        auth,
+        (() => {
+          const p = new GoogleAuthProvider();
+          p.setCustomParameters({ prompt: 'select_account' });
+          return p;
+        })()
+      ));
+    const oauthCred = GoogleAuthProvider.credentialFromResult(result);
+    const idToken = oauthCred?.idToken || '';
+    const accessToken = oauthCred?.accessToken || '';
+    if (!idToken && !accessToken) {
+      return { redirected: false, error: 'Could not retrieve Google sign-in token. Please try again.' };
+    }
+    const params = new URLSearchParams();
+    if (idToken) params.set('id_token', idToken);
+    if (accessToken) params.set('access_token', accessToken);
+    window.location.href = `yapoomessenger://auth-callback#${params.toString()}`;
+    return { redirected: true };
+  } catch (err) {
+    return {
+      redirected: false,
+      error: err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.',
     };
   }
 }

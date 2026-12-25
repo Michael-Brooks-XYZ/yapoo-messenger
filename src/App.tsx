@@ -35,12 +35,23 @@ import {
 import {
   OperationType,
   auth,
+  completeAndroidGoogleSignIn,
   db,
   handleFirestoreError,
   isEmbeddedPreview,
+  runAndroidAuthSheetSignIn,
   signInWithGoogle,
   signOutUser,
 } from './firebase';
+import {
+  fetchLatestGitHubRelease,
+  getInstalledAndroidVersion,
+  isAndroidNativeApp,
+  isNewerVersion,
+  triggerNativeApkUpdate,
+  type GitHubReleaseInfo,
+  type NativeUpdateProgress,
+} from './nativeBridge';
 import {
   PQ_ALGORITHM,
   decryptMessagePayload,
@@ -354,9 +365,30 @@ export function App() {
   const activeWebcamCallRef = useRef(activeWebcamCall);
   activeWebcamCallRef.current = activeWebcamCall;
 
-  // Graceful Server Update state (NEVER interrupts an active video call or open chat!)
+  // Graceful Server & GitHub App Update state (NEVER interrupts an active video call or open chat!)
   const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
   const [updateDeferredLater, setUpdateDeferredLater] = useState(false);
+  const [latestRelease, setLatestRelease] = useState<GitHubReleaseInfo | null>(null);
+  const [nativeUpdateProgress, setNativeUpdateProgress] = useState<NativeUpdateProgress>({
+    state: 'idle',
+    percent: 0,
+    message: '',
+  });
+  const [androidAuthSheetBusy, setAndroidAuthSheetBusy] = useState(false);
+  const [androidAuthSheetError, setAndroidAuthSheetError] = useState<string | null>(null);
+  const isAndroidAuthSheetMode = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('android_auth') === '1';
+  }, []);
+  const runningInAndroidApp = isAndroidNativeApp();
+  const installedAndroidApp = getInstalledAndroidVersion();
+  const androidApkUpdateAvailable = Boolean(
+    runningInAndroidApp &&
+      installedAndroidApp &&
+      latestRelease?.version &&
+      latestRelease.apkUrl &&
+      isNewerVersion(installedAndroidApp.versionName, latestRelease.version)
+  );
 
   // Away message auto-reply tracking (prevents duplicate auto-replies per conversation)
   const awayRepliedConvsRef = useRef<Set<string>>(new Set());
@@ -368,10 +400,12 @@ export function App() {
   const [p2pMediaMap, setP2pMediaMap] = useState<Map<string, MediaPayload>>(new Map());
   const p2pPeerRef = useRef<P2pMediaPeer | null>(null);
 
-  // PWA Install Pop-up state for non-installed browsers
+  // PWA Install Pop-up state for non-installed browsers (always hidden inside native Android APK)
   const [deferredInstallPrompt, setDeferredInstallPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
-  const [appInstalled, setAppInstalled] = useState<boolean>(() => isPwaInstalled());
+  const [appInstalled, setAppInstalled] = useState<boolean>(
+    () => isPwaInstalled() || isAndroidNativeApp()
+  );
   const [showInstallPopup, setShowInstallPopup] = useState(false);
   const pwaAutoPromptedRef = useRef(false);
 
@@ -429,21 +463,102 @@ export function App() {
     window.location.reload();
   }, [availableUpdateVersion]);
 
-  // Poll /api/version gracefully without ever interrupting active video calls or chats
+  // Authenticated GitHub release check (used for in-app Android APK updates & Settings -> Advanced)
+  const handleCheckAppUpdates = useCallback(async (): Promise<GitHubReleaseInfo | null> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) return null;
+    try {
+      const idToken = await currentUser.getIdToken();
+      const rel = await fetchLatestGitHubRelease(idToken);
+      if (rel) {
+        setLatestRelease(rel);
+      }
+      return rel;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleInstallAndroidUpdate = useCallback(() => {
+    if (!latestRelease?.apkUrl) return;
+    setNativeUpdateProgress({
+      state: 'downloading',
+      percent: 2,
+      message: `Starting download for ${latestRelease.tagName}...`,
+    });
+    const started = triggerNativeApkUpdate(latestRelease.apkUrl, latestRelease.version);
+    if (!started) {
+      setNativeUpdateProgress({
+        state: 'error',
+        percent: 0,
+        message: 'Could not start in-app update download. Please try again.',
+      });
+    }
+  }, [latestRelease]);
+
+  // Native Android bridge callbacks (Google OAuth handoff & APK update progress)
   useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+
+    window.__yapooCompleteAndroidSignIn = (idToken: string, accessToken: string) => {
+      setSigningIn(true);
+      completeAndroidGoogleSignIn(idToken, accessToken)
+        .then(() => {
+          playActionSound('signIn', soundSettingsRef.current);
+          setAuthNotice(null);
+        })
+        .catch((err) => {
+          setAuthNotice({
+            message: err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.',
+            showStandaloneLink: false,
+          });
+        })
+        .finally(() => {
+          setSigningIn(false);
+        });
+    };
+
+    window.__yapooUpdateProgress = (state, percent, message) => {
+      setNativeUpdateProgress({ state, percent, message });
+    };
+
+    return () => {
+      delete window.__yapooCompleteAndroidSignIn;
+      delete window.__yapooUpdateProgress;
+    };
+  }, []);
+
+  // Poll authenticated /api/version & /api/updates/latest without ever interrupting active video calls or chats
+  useEffect(() => {
+    if (!user) return;
     const currentVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
-    if (currentVersion === 'dev') return;
 
     const checkForUpdate = async () => {
       try {
-        const res = await fetch('/api/version', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = (await res.json()) as { version?: string };
-        const serverVer = (data.version || '').trim();
-        if (!serverVer || serverVer === 'dev' || serverVer === currentVersion) return;
-        const alreadyReloaded = sessionStorage.getItem('yapoo_reloaded_for_version');
-        if (alreadyReloaded === serverVer) return;
-        setAvailableUpdateVersion(serverVer);
+        const idToken = await user.getIdToken();
+        if (currentVersion !== 'dev') {
+          const res = await fetch('/api/version', {
+            cache: 'no-store',
+            headers: {
+              Authorization: `Bearer ${idToken}`,
+              'X-YaPoo-Client': 'app',
+            },
+          });
+          if (res.ok) {
+            const data = (await res.json()) as { version?: string };
+            const serverVer = (data.version || '').trim();
+            if (serverVer && serverVer !== 'dev' && serverVer !== currentVersion) {
+              const alreadyReloaded = sessionStorage.getItem('yapoo_reloaded_for_version');
+              if (alreadyReloaded !== serverVer) {
+                setAvailableUpdateVersion(serverVer);
+              }
+            }
+          }
+        }
+        const rel = await fetchLatestGitHubRelease(idToken);
+        if (rel) {
+          setLatestRelease(rel);
+        }
       } catch {
         // Offline or transient error — ignore cleanly
       }
@@ -461,9 +576,9 @@ export function App() {
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [user]);
 
-  // Automatically apply update on next login OR whenever no active conversation & no active video call are open
+  // Automatically apply web update on next login OR whenever no active conversation & no active video call are open
   useEffect(() => {
     if (!availableUpdateVersion) return;
     if (activeWebcamCall) return; // NEVER kill an active video call!
@@ -486,6 +601,7 @@ export function App() {
 
   // Capture browser's native PWA install prompt & detect installation
   useEffect(() => {
+    if (isAndroidNativeApp()) return;
     const onBeforeInstall = (e: Event) => {
       e.preventDefault();
       setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
@@ -503,8 +619,9 @@ export function App() {
     };
   }, []);
 
-  // Gently prompt non-installed members to install PWA shortly after signing in
+  // Gently prompt non-installed web members to install PWA shortly after signing in
   useEffect(() => {
+    if (isAndroidNativeApp()) return;
     if (!user || memberStatus !== 'member' || appInstalled || pwaAutoPromptedRef.current) return;
     if (!shouldAutoShowPwaPrompt()) return;
     pwaAutoPromptedRef.current = true;
@@ -856,31 +973,16 @@ export function App() {
     []
   );
 
-  // Pre-login invite preview (reads ?invite=CODE safely before Google Sign-In)
+  // Pre-login invite detection (zero unauthenticated API calls; verified right after Google Sign-In)
   useEffect(() => {
     const code = readPendingInviteCode();
     if (!code) return;
-    let cancelled = false;
-    fetch(`/api/invite/preview?code=${encodeURIComponent(code)}`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { valid?: boolean; inviterName?: string; status?: string } | null) => {
-        if (!cancelled && data) {
-          setInvitePreview({
-            code,
-            inviterName: data.inviterName || 'a friend',
-            valid: Boolean(data.valid),
-            status: data.status,
-          });
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setInvitePreview({ code, inviterName: 'a friend', valid: true, status: 'pending' });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
+    setInvitePreview({
+      code,
+      inviterName: 'a friend',
+      valid: true,
+      status: 'pending',
+    });
   }, []);
 
   // Claim a pending invitation: creates profile (if new) + atomically sends private chat confirmation back to inviter
@@ -1243,7 +1345,10 @@ export function App() {
               const idToken = await currentUser.getIdToken();
               const bootRes = await fetch('/api/invite/bootstrap', {
                 method: 'POST',
-                headers: { Authorization: `Bearer ${idToken}` },
+                headers: {
+                  Authorization: `Bearer ${idToken}`,
+                  'X-YaPoo-Client': 'app',
+                },
               });
               if (bootRes.ok) {
                 const bootData = (await bootRes.json()) as { code?: string };
@@ -3291,6 +3396,121 @@ export function App() {
     playActionSound('buddyAction', soundSettingsRef.current);
   }, [user, deviceIdentity, publishUserKeyBundle, writeKeyBoxForRecipient]);
 
+  // Wire native Android hardware back button & lock-screen notification tap deep links
+  useEffect(() => {
+    if (!isAndroidNativeApp()) return;
+    window.__yapooHandleBack = () => {
+      if (settingsModalTab) {
+        setSettingsModalTab(null);
+        return true;
+      }
+      if (reviewingRequest) {
+        setReviewingRequest(null);
+        setReviewingSenderLiveFp(null);
+        return true;
+      }
+      if (showCreateRoom) {
+        setShowCreateRoom(false);
+        return true;
+      }
+      if (showSendFriendRequest) {
+        setShowSendFriendRequest(false);
+        return true;
+      }
+      if (showStartDm) {
+        setShowStartDm(false);
+        return true;
+      }
+      if (showEditProfile) {
+        setShowEditProfile(false);
+        return true;
+      }
+      if (editingFriend) {
+        setEditingFriend(null);
+        return true;
+      }
+      if (activeWebcamCall && !activeWebcamCall.minimized) {
+        setActiveWebcamCall((prev) => (prev ? { ...prev, minimized: true } : null));
+        return true;
+      }
+      if (isMobileLayout && mobileShowingChat) {
+        setMobileShowingChat(false);
+        return true;
+      }
+      return false;
+    };
+
+    window.__yapooOpenChatFromNotification = (convId: string, openWebcam: boolean) => {
+      if (!convId) return;
+      openConversation(convId);
+      if (openWebcam) {
+        openWebcamForConversation(convId, true);
+      }
+    };
+
+    return () => {
+      delete window.__yapooHandleBack;
+      delete window.__yapooOpenChatFromNotification;
+    };
+  }, [
+    settingsModalTab,
+    reviewingRequest,
+    showCreateRoom,
+    showSendFriendRequest,
+    showStartDm,
+    showEditProfile,
+    editingFriend,
+    activeWebcamCall,
+    isMobileLayout,
+    mobileShowingChat,
+    openConversation,
+    openWebcamForConversation,
+  ]);
+
+  // Brief system Google Sign-In bridge sheet launched by our native Android app (?android_auth=1)
+  if (isAndroidAuthSheetMode) {
+    return (
+      <div className="login-gate-shell">
+        <div className="login-gate-card" style={{ maxWidth: 380, textAlign: 'center' }}>
+          <img
+            src="/icon-192.png"
+            alt="YaPoo! Messenger"
+            style={{ width: 64, height: 64, borderRadius: 16, margin: '0 auto 12px' }}
+          />
+          <h2 className="brand-title" style={{ marginBottom: 6 }}>
+            YaPoo<span className="brand-bang">!</span> Sign-In
+          </h2>
+          <p className="settings-row-sub" style={{ marginBottom: 16 }}>
+            Tap below to sign in with your Google account and return right back to the YaPoo!
+            Messenger app.
+          </p>
+          {androidAuthSheetError && (
+            <div className="settings-status-banner err" style={{ marginBottom: 12 }}>
+              {androidAuthSheetError}
+            </div>
+          )}
+          <button
+            type="button"
+            className="primary-btn"
+            style={{ width: '100%', padding: '12px 16px' }}
+            disabled={androidAuthSheetBusy}
+            onClick={async () => {
+              setAndroidAuthSheetBusy(true);
+              setAndroidAuthSheetError(null);
+              const res = await runAndroidAuthSheetSignIn();
+              if (!res.redirected) {
+                setAndroidAuthSheetError(res.error || 'Sign-in could not complete. Try again.');
+                setAndroidAuthSheetBusy(false);
+              }
+            }}
+          >
+            {androidAuthSheetBusy ? 'Opening Google Sign-In...' : 'Continue with Google'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // STRICT AUTH & INVITE-ONLY GATE: Block ALL access until signed in AND verified as an invited member!
   if (!authReady || !user || memberStatus !== 'member') {
     const gateMode: InviteGateMode = !authReady
@@ -3473,39 +3693,63 @@ export function App() {
           </header>
         )}
 
-        {/* Graceful Server Update Banner (never kills active video calls or open chats!) */}
-        {availableUpdateVersion && !updateDeferredLater && (
-          <div className="app-update-banner" role="status" aria-live="polite">
-            <div className="app-update-text">
-              <RefreshCw size={15} />
-              <span>
-                {activeWebcamCall
-                  ? 'New YaPoo! update ready — your video call stays live until you update.'
-                  : 'A new YaPoo! Messenger update is ready.'}
-              </span>
+        {/* Graceful Server & GitHub App Update Banner (never kills active video calls or open chats!) */}
+        {(androidApkUpdateAvailable || availableUpdateVersion || nativeUpdateProgress.state !== 'idle') &&
+          !updateDeferredLater && (
+            <div className="app-update-banner" role="status" aria-live="polite">
+              <div className="app-update-text">
+                {androidApkUpdateAvailable ? <Download size={15} /> : <RefreshCw size={15} />}
+                <span>
+                  {nativeUpdateProgress.state !== 'idle'
+                    ? nativeUpdateProgress.message
+                    : androidApkUpdateAvailable && latestRelease
+                      ? activeWebcamCall
+                        ? `New app update ${latestRelease.tagName} ready on GitHub — your video call stays live until you update.`
+                        : `New YaPoo! Messenger app update (${latestRelease.tagName}) is ready from GitHub.`
+                      : activeWebcamCall
+                        ? 'New YaPoo! update ready — your video call stays live until you update.'
+                        : 'A new YaPoo! Messenger update is ready.'}
+                </span>
+              </div>
+              <div className="app-update-actions">
+                {androidApkUpdateAvailable && latestRelease ? (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    style={{ padding: '5px 11px', fontSize: '0.75rem' }}
+                    disabled={nativeUpdateProgress.state === 'downloading'}
+                    onClick={handleInstallAndroidUpdate}
+                    id="app-update-now-btn"
+                  >
+                    {nativeUpdateProgress.state === 'downloading'
+                      ? `${nativeUpdateProgress.percent}%`
+                      : `Update App (${latestRelease.tagName})`}
+                  </button>
+                ) : (
+                  availableUpdateVersion && (
+                    <button
+                      type="button"
+                      className="primary-btn"
+                      style={{ padding: '5px 11px', fontSize: '0.75rem' }}
+                      onClick={() => void applyAppUpdate(availableUpdateVersion)}
+                      id="app-update-now-btn"
+                    >
+                      Update Now
+                    </button>
+                  )
+                )}
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ padding: '5px 10px', fontSize: '0.75rem' }}
+                  onClick={() => setUpdateDeferredLater(true)}
+                  id="app-update-later-btn"
+                >
+                  Later
+                </button>
+              </div>
             </div>
-            <div className="app-update-actions">
-              <button
-                type="button"
-                className="primary-btn"
-                style={{ padding: '5px 11px', fontSize: '0.75rem' }}
-                onClick={() => void applyAppUpdate(availableUpdateVersion)}
-                id="app-update-now-btn"
-              >
-                Update Now
-              </button>
-              <button
-                type="button"
-                className="ghost-btn"
-                style={{ padding: '5px 10px', fontSize: '0.75rem' }}
-                onClick={() => setUpdateDeferredLater(true)}
-                id="app-update-later-btn"
-              >
-                Later
-              </button>
-            </div>
-          </div>
-        )}
+          )}
 
         {/* Incoming Video Call Ringing Banner */}
         {incomingWebcamInvite && (
@@ -3702,6 +3946,12 @@ export function App() {
           mutes={mutes}
           blocks={blocks}
           partnerSecurity={activePartnerSecurity}
+          latestRelease={latestRelease}
+          webUpdateAvailable={Boolean(availableUpdateVersion)}
+          nativeUpdateProgress={nativeUpdateProgress}
+          onCheckAppUpdates={handleCheckAppUpdates}
+          onInstallAppUpdate={handleInstallAndroidUpdate}
+          onApplyWebUpdate={() => void applyAppUpdate(availableUpdateVersion)}
           onUpdateSoundSettings={updateSoundSettings}
           onUpdateNotificationSettings={updateNotificationSettings}
           onEnablePushNotifications={handleEnablePushNotifications}

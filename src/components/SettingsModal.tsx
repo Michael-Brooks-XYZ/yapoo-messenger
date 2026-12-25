@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Ban,
   Bell,
   BellOff,
@@ -10,7 +11,9 @@ import {
   Lock,
   Music,
   Play,
+  RefreshCw,
   RotateCcw,
+  Server,
   ShieldCheck,
   Smartphone,
   Sparkles,
@@ -19,6 +22,7 @@ import {
   UserX,
   Volume2,
   VolumeX,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -36,8 +40,21 @@ import {
 } from '../notifications';
 import { PQ_ALGORITHM, type StoredDeviceIdentity } from '../crypto/pqe2ee';
 import { getMuteScope, type BlockEntry, type MuteEntry, type MuteScope } from '../types';
+import {
+  applyServerConfig,
+  getInstalledAndroidVersion,
+  GITHUB_RELEASES_URL,
+  isAndroidNativeApp,
+  isNewerVersion,
+  loadServerConfig,
+  OFFICIAL_SERVER_URL,
+  resetServerToOfficial,
+  type GitHubReleaseInfo,
+  type NativeUpdateProgress,
+  type ServerMode,
+} from '../nativeBridge';
 
-export type SettingsTab = 'sounds' | 'notifications' | 'motion' | 'security' | 'privacy';
+export type SettingsTab = 'sounds' | 'notifications' | 'motion' | 'security' | 'privacy' | 'advanced';
 
 interface SettingsModalProps {
   initialTab?: SettingsTab;
@@ -54,6 +71,12 @@ interface SettingsModalProps {
     verified?: boolean;
     algorithm: string;
   } | null;
+  latestRelease: GitHubReleaseInfo | null;
+  webUpdateAvailable: boolean;
+  nativeUpdateProgress: NativeUpdateProgress;
+  onCheckAppUpdates: () => Promise<GitHubReleaseInfo | null>;
+  onInstallAppUpdate: () => void;
+  onApplyWebUpdate: () => void;
   onUpdateSoundSettings: (next: SoundSettings) => void;
   onUpdateNotificationSettings: (next: NotificationSettings) => void;
   onEnablePushNotifications: () => Promise<{ ok: boolean; message: string }>;
@@ -81,6 +104,12 @@ export function SettingsModal({
   mutes,
   blocks,
   partnerSecurity,
+  latestRelease,
+  webUpdateAvailable,
+  nativeUpdateProgress,
+  onCheckAppUpdates,
+  onInstallAppUpdate,
+  onApplyWebUpdate,
   onUpdateSoundSettings,
   onUpdateNotificationSettings,
   onEnablePushNotifications,
@@ -107,6 +136,26 @@ export function SettingsModal({
   const [rotating, setRotating] = useState(false);
   const keyFileInputRef = useRef<HTMLInputElement | null>(null);
   const mp3FileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Advanced tab state: Developer / Custom Server & GitHub App Updates
+  const initialServerCfg = loadServerConfig();
+  const [serverMode, setServerMode] = useState<ServerMode>(initialServerCfg.mode);
+  const [devServerUrl, setDevServerUrl] = useState<string>(initialServerCfg.developerUrl);
+  const [customServerUrl, setCustomServerUrl] = useState<string>(initialServerCfg.customUrl);
+  const [ackCustomRisk, setAckCustomRisk] = useState(false);
+  const [serverMsg, setServerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateCheckMsg, setUpdateCheckMsg] = useState<string | null>(null);
+
+  const inAndroidApp = isAndroidNativeApp();
+  const installedAndroid = getInstalledAndroidVersion();
+  const hasNewerAndroidApk = Boolean(
+    inAndroidApp &&
+      installedAndroid &&
+      latestRelease?.version &&
+      latestRelease.apkUrl &&
+      isNewerVersion(installedAndroid.versionName, latestRelease.version)
+  );
 
   const permState = getNotificationPermission();
   const vibrationSupported = isVibrationSupported();
@@ -280,6 +329,16 @@ export function SettingsModal({
             id="settings-tab-privacy"
           >
             <UserX size={14} /> Privacy
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'advanced'}
+            className={`settings-tab-btn ${tab === 'advanced' ? 'active' : ''}`}
+            onClick={() => setTab('advanced')}
+            id="settings-tab-advanced"
+          >
+            <Wrench size={14} /> Advanced
           </button>
         </div>
 
@@ -918,6 +977,258 @@ export function SettingsModal({
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="modal-actions">
+              <button type="button" className="primary-btn" onClick={onClose}>
+                Done
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ADVANCED TAB: Developer / Custom Server & GitHub App Updates */}
+        {tab === 'advanced' && (
+          <div className="settings-panel">
+            <div className="fingerprint-box">
+              <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Server size={15} color="var(--brand-purple)" /> Server Connection
+              </div>
+              <div className="settings-row-sub" style={{ marginBottom: 10 }}>
+                Choose which server YaPoo! Messenger connects to. Most people should stay on the
+                Official Server.
+              </div>
+
+              <div className="server-mode-grid" role="radiogroup" aria-label="Server mode">
+                {(
+                  [
+                    { id: 'official', title: 'Official Server', sub: 'Default & recommended' },
+                    { id: 'developer', title: 'Developer Server', sub: 'Local / staging test build' },
+                    { id: 'custom', title: 'Custom Server', sub: 'Your own Docker host' },
+                  ] as { id: ServerMode; title: string; sub: string }[]
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={serverMode === opt.id}
+                    className={`server-mode-card ${serverMode === opt.id ? 'active' : ''}`}
+                    onClick={() => {
+                      setServerMode(opt.id);
+                      setServerMsg(null);
+                      setAckCustomRisk(false);
+                    }}
+                  >
+                    <span className="server-mode-title">{opt.title}</span>
+                    <span className="server-mode-sub">{opt.sub}</span>
+                  </button>
+                ))}
+              </div>
+
+              {serverMode === 'developer' && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="field-label" htmlFor="dev-server-url-input">
+                    Developer Server Address
+                  </label>
+                  <input
+                    id="dev-server-url-input"
+                    type="url"
+                    className="modal-input"
+                    placeholder="http://10.0.2.2:8080 or https://dev.example.com"
+                    value={devServerUrl}
+                    onChange={(e) => {
+                      setDevServerUrl(e.target.value);
+                      setServerMsg(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {serverMode === 'custom' && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="field-label" htmlFor="custom-server-url-input">
+                    Custom Server Address
+                  </label>
+                  <input
+                    id="custom-server-url-input"
+                    type="url"
+                    className="modal-input"
+                    placeholder="https://chat.yourdomain.com"
+                    value={customServerUrl}
+                    onChange={(e) => {
+                      setCustomServerUrl(e.target.value);
+                      setServerMsg(null);
+                    }}
+                  />
+                </div>
+              )}
+
+              {serverMode !== 'official' && (
+                <div className="danger-warning-box" role="alert">
+                  <div className="danger-warning-head">
+                    <AlertTriangle size={16} />
+                    <strong>Warning: Switching servers can stop the app from running</strong>
+                  </div>
+                  <p>
+                    Connecting to a {serverMode === 'developer' ? 'Developer' : 'Custom'} server can
+                    sign you out, disable Google Sign-In or notifications, or stop YaPoo! Messenger
+                    from loading if that server is offline or misconfigured. Only use a server you
+                    personally run or trust.
+                  </p>
+                  <label className="danger-ack-label">
+                    <input
+                      type="checkbox"
+                      checked={ackCustomRisk}
+                      onChange={(e) => setAckCustomRisk(e.target.checked)}
+                    />
+                    <span>I understand this may stop the app from running and want to switch.</span>
+                  </label>
+                </div>
+              )}
+
+              {serverMsg && (
+                <div
+                  className={`settings-status-banner ${serverMsg.type === 'ok' ? 'ok' : 'err'}`}
+                  style={{ marginTop: 8 }}
+                >
+                  {serverMsg.text}
+                </div>
+              )}
+
+              <div className="server-actions-row">
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={serverMode !== 'official' && !ackCustomRisk}
+                  onClick={() => {
+                    const res = applyServerConfig(serverMode, customServerUrl, devServerUrl);
+                    if (!res.ok) {
+                      setServerMsg({ type: 'err', text: res.error || 'Invalid server address.' });
+                    } else {
+                      setServerMsg({
+                        type: 'ok',
+                        text:
+                          serverMode === 'official'
+                            ? 'Connected to the Official Server.'
+                            : 'Switching server now...',
+                      });
+                    }
+                  }}
+                >
+                  {serverMode === 'official' ? 'Use Official Server' : 'Apply & Connect'}
+                </button>
+                {(initialServerCfg.mode !== 'official' ||
+                  initialServerCfg.activeUrl !== OFFICIAL_SERVER_URL) && (
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      setServerMode('official');
+                      resetServerToOfficial();
+                    }}
+                  >
+                    <RotateCcw size={13} /> Reset to Official
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="fingerprint-box">
+              <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Download size={15} color="var(--brand-purple)" /> App Updates (GitHub)
+              </div>
+              <div className="settings-row-sub" style={{ marginBottom: 10 }}>
+                {inAndroidApp && installedAndroid
+                  ? `Installed Android App: v${installedAndroid.versionName} (build ${installedAndroid.versionCode})`
+                  : 'Pull the latest YaPoo! Messenger release directly from GitHub.'}
+              </div>
+
+              <div className="update-meta-row">
+                <span>
+                  Latest GitHub Release:{' '}
+                  <strong>{latestRelease?.tagName || 'Not checked yet'}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  disabled={checkingUpdates}
+                  onClick={async () => {
+                    setCheckingUpdates(true);
+                    setUpdateCheckMsg(null);
+                    try {
+                      const rel = await onCheckAppUpdates();
+                      if (!rel) {
+                        setUpdateCheckMsg('Could not reach GitHub right now. Try again in a moment.');
+                      } else if (
+                        inAndroidApp &&
+                        installedAndroid &&
+                        isNewerVersion(installedAndroid.versionName, rel.version)
+                      ) {
+                        setUpdateCheckMsg(`New Android build ${rel.tagName} is ready to install!`);
+                      } else if (webUpdateAvailable) {
+                        setUpdateCheckMsg('A new app update is ready to apply.');
+                      } else {
+                        setUpdateCheckMsg(`You are up to date (${rel.tagName}).`);
+                      }
+                    } finally {
+                      setCheckingUpdates(false);
+                    }
+                  }}
+                >
+                  <RefreshCw size={13} className={checkingUpdates ? 'spin-icon' : ''} />{' '}
+                  {checkingUpdates ? 'Checking...' : 'Check for Updates'}
+                </button>
+              </div>
+
+              {updateCheckMsg && (
+                <div className="settings-status-banner ok" style={{ marginTop: 8 }}>
+                  {updateCheckMsg}
+                </div>
+              )}
+
+              {nativeUpdateProgress.state !== 'idle' && (
+                <div className="native-update-progress-box">
+                  <div className="native-update-progress-text">{nativeUpdateProgress.message}</div>
+                  {nativeUpdateProgress.state === 'downloading' && (
+                    <div className="native-update-bar">
+                      <div
+                        className="native-update-bar-fill"
+                        style={{ width: `${Math.max(4, nativeUpdateProgress.percent)}%` }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="server-actions-row" style={{ marginTop: 10 }}>
+                {hasNewerAndroidApk && latestRelease && (
+                  <button
+                    type="button"
+                    className="primary-btn"
+                    disabled={nativeUpdateProgress.state === 'downloading'}
+                    onClick={onInstallAppUpdate}
+                  >
+                    <Download size={14} /> Update App to {latestRelease.tagName}
+                  </button>
+                )}
+                {!inAndroidApp && webUpdateAvailable && (
+                  <button type="button" className="primary-btn" onClick={onApplyWebUpdate}>
+                    <RefreshCw size={14} /> Apply Latest Web Update
+                  </button>
+                )}
+                {!inAndroidApp && (
+                  <a
+                    href={latestRelease?.apkUrl || GITHUB_RELEASES_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="ghost-btn"
+                    style={{ textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <Smartphone size={14} /> Download Android APK
+                    {latestRelease?.tagName ? ` (${latestRelease.tagName})` : ''}
+                  </a>
+                )}
+              </div>
             </div>
 
             <div className="modal-actions">

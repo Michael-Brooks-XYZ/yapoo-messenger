@@ -135,7 +135,12 @@ export async function subscribeToWebPush(
   // Subscribe via W3C PushManager when VAPID key is available on the server
   if ('pushManager' in reg) {
     try {
-      const vapidRes = await fetch('/api/push/vapid-public-key');
+      const vapidRes = await fetch('/api/push/vapid-public-key', {
+        headers: {
+          Authorization: `Bearer ${idToken}`,
+          'X-YaPoo-Client': 'app',
+        },
+      });
       if (vapidRes.ok) {
         const { publicKey } = (await vapidRes.json()) as { publicKey?: string };
         if (publicKey) {
@@ -155,6 +160,7 @@ export async function subscribeToWebPush(
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${idToken}`,
+              'X-YaPoo-Client': 'app',
             },
             body: JSON.stringify({ subscription: sub.toJSON() }),
           });
@@ -182,6 +188,7 @@ export async function unsubscribeFromWebPush(idToken: string | null): Promise<vo
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${idToken}`,
+            'X-YaPoo-Client': 'app',
           },
           body: JSON.stringify({ endpoint }),
         }).catch(() => {});
@@ -212,12 +219,27 @@ export interface LocalPushNotificationOptions {
 }
 
 /**
- * Displays a native OS & lock-screen notification via ServiceWorkerRegistration.showNotification
- * (falling back to window.Notification if SW is unavailable).
+ * Displays a native OS & lock-screen notification via native Android bridge (if in APK)
+ * or ServiceWorkerRegistration.showNotification (falling back to window.Notification).
  */
 export async function showSystemNotification(
   opts: LocalPushNotificationOptions
 ): Promise<boolean> {
+  if (typeof window !== 'undefined' && window.YaPooAndroid?.showNativeNotification) {
+    try {
+      window.YaPooAndroid.showNativeNotification(
+        opts.title,
+        opts.body,
+        opts.conversationId || '',
+        Boolean(opts.isBuzz),
+        Boolean(opts.isWebcam)
+      );
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+
   if (!isNotificationApiSupported() || Notification.permission !== 'granted') {
     return false;
   }
@@ -291,6 +313,7 @@ export async function dispatchRemotePush(
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
+        'X-YaPoo-Client': 'app',
       },
       body: JSON.stringify(payload),
     });

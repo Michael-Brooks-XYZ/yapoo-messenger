@@ -1,2 +1,6 @@
-# Keep Trusted Web Activity classes intact
--keep class com.google.androidbrowserhelper.** { *; }
+# Keep JavaScript bridge methods intact under R8 minification
+-keepclassmembers class com.yapoomessenger.app.** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface
+-keepattributes *Annotation*
