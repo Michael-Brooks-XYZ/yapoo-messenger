@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  CheckCircle2,
   ExternalLink,
   KeyRound,
   Lock,
@@ -9,10 +10,16 @@ import {
   ShieldCheck,
   Sparkles,
   UserCheck,
+  Users,
 } from 'lucide-react';
 import { getStandaloneUrl } from '../firebase';
 
-export type InviteGateMode = 'signed_out' | 'checking' | 'joining' | 'invite_required';
+export type InviteGateMode =
+  | 'signed_out'
+  | 'checking'
+  | 'joining'
+  | 'invite_required'
+  | 'consent_required';
 
 interface LoginGateProps {
   loading: boolean;
@@ -29,6 +36,7 @@ interface LoginGateProps {
   authNotice: { message: string; showStandaloneLink?: boolean } | null;
   onSignIn: () => void;
   onSubmitInviteCode: (rawInput: string) => Promise<void>;
+  onAcceptConsent: () => Promise<void>;
   onSignOut: () => void;
 }
 
@@ -42,14 +50,20 @@ export function LoginGate({
   authNotice,
   onSignIn,
   onSubmitInviteCode,
+  onAcceptConsent,
   onSignOut,
 }: LoginGateProps) {
   const [manualCode, setManualCode] = useState('');
   const [submittingCode, setSubmittingCode] = useState(false);
+  const [age18Checked, setAge18Checked] = useState(false);
+  const [consentChecked, setConsentChecked] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+
+  const consentComplete = age18Checked && consentChecked;
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualCode.trim() || submittingCode) return;
+    if (!manualCode.trim() || submittingCode || !consentComplete) return;
     setSubmittingCode(true);
     try {
       await onSubmitInviteCode(manualCode.trim());
@@ -57,6 +71,67 @@ export function LoginGate({
       setSubmittingCode(false);
     }
   };
+
+  const handleAcceptConsentSubmit = async () => {
+    if (!consentComplete || savingConsent) return;
+    setSavingConsent(true);
+    try {
+      await onAcceptConsent();
+    } finally {
+      setSavingConsent(false);
+    }
+  };
+
+  const renderLegalConsentBox = (idPrefix: string) => (
+    <div className="legal-consent-box" role="region" aria-label="18+ Age & Service Consent">
+      <div className="legal-consent-header">
+        <ShieldCheck size={16} color="var(--brand)" />
+        <strong>18+ Only • Nostalgia Notice &amp; Privacy Consent</strong>
+      </div>
+      <ul className="legal-consent-list">
+        <li>
+          <strong>Adults 18+ Only:</strong> You must be <strong>18 years of age or older</strong> to
+          register or use YaPoo! Messenger.
+        </li>
+        <li>
+          <strong>Nostalgia Purposes:</strong> This application is created for nostalgia and personal
+          retro messaging enjoyment. You must consent before using the application and services.
+        </li>
+        <li>
+          <strong>Zero Chat Logging • E2EE &amp; Peer-to-Peer:</strong> Services do{' '}
+          <strong>not</strong> log or read your chats. All messages are completely end-to-end
+          encrypted on your device, and photos, audio, and video calls run peer-to-peer.
+        </li>
+        <li>
+          <strong>Private Friends-Only Rooms:</strong> Chat rooms are never public. Users must be
+          friends before messages can be read between each other.
+        </li>
+      </ul>
+
+      <label className="legal-check-row" htmlFor={`${idPrefix}-age18`}>
+        <input
+          id={`${idPrefix}-age18`}
+          type="checkbox"
+          checked={age18Checked}
+          onChange={(e) => setAge18Checked(e.target.checked)}
+        />
+        <span>I confirm that I am 18 years of age or older.</span>
+      </label>
+
+      <label className="legal-check-row" htmlFor={`${idPrefix}-terms`}>
+        <input
+          id={`${idPrefix}-terms`}
+          type="checkbox"
+          checked={consentChecked}
+          onChange={(e) => setConsentChecked(e.target.checked)}
+        />
+        <span>
+          I understand this app is for nostalgia purposes, does not log chats (end-to-end encrypted
+          &amp; peer-to-peer), and I consent to use the application and its services.
+        </span>
+      </label>
+    </div>
+  );
 
   return (
     <div className="login-gate-shell">
@@ -67,15 +142,14 @@ export function LoginGate({
         </h1>
 
         {/* Invited Friend Welcome Banner */}
-        {invitePreview && invitePreview.valid && mode !== 'invite_required' && (
+        {invitePreview && invitePreview.valid && mode !== 'invite_required' && mode !== 'consent_required' && (
           <div className="invite-welcome-banner" role="status">
             <Sparkles size={16} color="var(--brand)" />
             <div style={{ textAlign: 'left' }}>
               <strong>{invitePreview.inviterName} invited you to join!</strong>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                Sign in with Google below. We&apos;ll automatically notify{' '}
-                <strong>{invitePreview.inviterName}</strong> so you can finish setting up your
-                private chat.
+                Confirm the 18+ &amp; privacy notice below and sign in with Google to finish setting
+                up your private chat.
               </div>
             </div>
           </div>
@@ -102,6 +176,41 @@ export function LoginGate({
               {mode === 'joining' ? 'Finalizing your invite...' : 'Just a moment...'}
             </div>
           </>
+        ) : mode === 'consent_required' ? (
+          <>
+            <p className="login-gate-subtitle" style={{ marginBottom: 12 }}>
+              Before continuing, please confirm your age (18+) and consent to use YaPoo! Messenger.
+            </p>
+            {signedInEmail && (
+              <div className="settings-row-sub" style={{ marginBottom: 10 }}>
+                Signed in as <strong>{signedInEmail}</strong>
+              </div>
+            )}
+
+            {renderLegalConsentBox('existing-consent')}
+
+            <button
+              type="button"
+              className="welcome-cta"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 12 }}
+              disabled={!consentComplete || savingConsent}
+              onClick={handleAcceptConsentSubmit}
+              id="accept-consent-btn"
+            >
+              <CheckCircle2 size={17} />
+              <span>{savingConsent ? 'Saving Consent...' : 'Confirm 18+ & Enter YaPoo!'}</span>
+            </button>
+
+            <button
+              type="button"
+              className="ghost-btn"
+              style={{ width: '100%', justifyContent: 'center', marginTop: 10 }}
+              onClick={onSignOut}
+              id="consent-gate-signout-btn"
+            >
+              <LogOut size={14} /> Sign Out
+            </button>
+          </>
         ) : mode === 'invite_required' ? (
           <>
             <p className="login-gate-subtitle" style={{ marginBottom: 14 }}>
@@ -116,7 +225,9 @@ export function LoginGate({
               </div>
             )}
 
-            <form onSubmit={handleManualSubmit} style={{ textAlign: 'left' }}>
+            {renderLegalConsentBox('invite-consent')}
+
+            <form onSubmit={handleManualSubmit} style={{ textAlign: 'left', marginTop: 12 }}>
               <div className="field-group">
                 <label className="field-label" htmlFor="manual-invite-input">
                   Paste Invite Link or Code
@@ -141,11 +252,11 @@ export function LoginGate({
                 type="submit"
                 className="welcome-cta"
                 style={{ width: '100%', justifyContent: 'center' }}
-                disabled={!manualCode.trim() || submittingCode}
+                disabled={!manualCode.trim() || submittingCode || !consentComplete}
                 id="submit-invite-code-btn"
               >
                 <KeyRound size={16} />
-                <span>{submittingCode ? 'Checking Invite...' : 'Join with Invite'}</span>
+                <span>{submittingCode ? 'Checking Invite...' : 'Confirm 18+ & Join with Invite'}</span>
               </button>
             </form>
 
@@ -162,15 +273,18 @@ export function LoginGate({
         ) : (
           <>
             <p className="login-gate-subtitle">
-              Simple, private messaging for friends and family. Sign in with Google if you already
-              have an account, or use an invite link from a friend to join.
+              Simple, private nostalgia messaging for adult friends (18+). Sign in with Google if
+              you already have an account, or use an invite link from a friend to join.
             </p>
+
+            {renderLegalConsentBox('signin-consent')}
 
             <button
               type="button"
               className="welcome-cta"
+              style={{ marginTop: 12 }}
               onClick={onSignIn}
-              disabled={signingIn}
+              disabled={signingIn || !consentComplete}
               id="login-gate-signin-btn"
             >
               <LogIn size={18} />
@@ -182,6 +296,12 @@ export function LoginGate({
                     : 'Sign in with Google'}
               </span>
             </button>
+
+            {!consentComplete && (
+              <div className="settings-row-sub" style={{ marginTop: 6 }}>
+                Check both boxes above to confirm 18+ and consent before signing in.
+              </div>
+            )}
 
             {authNotice && (
               <div className="login-gate-alert" role="alert">
@@ -204,22 +324,22 @@ export function LoginGate({
               <div className="login-pillar">
                 <Lock size={16} color="var(--brand)" />
                 <div>
-                  <strong>Completely Private Chats</strong>
-                  <span>Messages and photos are locked on your device—only you and your friend can read them.</span>
+                  <strong>Zero Chat Logs • End-to-End Encrypted</strong>
+                  <span>Messages are encrypted on-device and media/video calls run peer-to-peer.</span>
+                </div>
+              </div>
+              <div className="login-pillar">
+                <Users size={16} color="var(--brand)" />
+                <div>
+                  <strong>Private Friends-Only Chatrooms</strong>
+                  <span>No public rooms or directory. Users must be friends to read each other&apos;s messages.</span>
                 </div>
               </div>
               <div className="login-pillar">
                 <Mail size={16} color="var(--brand)" />
                 <div>
                   <strong>Invite-Only by Email or Text</strong>
-                  <span>No public user directory. Join only when a friend invites you, then confirm a quick safety code.</span>
-                </div>
-              </div>
-              <div className="login-pillar">
-                <ShieldCheck size={16} color="var(--brand)" />
-                <div>
-                  <strong>Direct Photos, Retro Cam &amp; BUZZ!!</strong>
-                  <span>Share photos directly between devices, start retro webcam chats, and customize alerts.</span>
+                  <span>Join only when an existing friend invites you, with optional on-device auto-moderation.</span>
                 </div>
               </div>
             </div>

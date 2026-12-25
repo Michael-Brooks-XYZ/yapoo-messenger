@@ -51,15 +51,17 @@ rules_version = '2';
 // - blocks/{blockId} (ID: {ownerId}_{targetUid}):
 //     get/list/create/delete: strictly registered owner; update denied
 // - conversations/{conversationId}:
-//     get: registered member/public room (or null-doc probe for own canonical DM or 3 starter rooms)
-//     list: registered member where isPublic == true OR uid in participantIds
-//     create: registered owner with empty summary; DMs require both participant profiles to exist and no block in either direction
-//     update: (a) room owner editing name/topic/icon, OR (b) non-blocked member atomic batch summary paired with child message create
-//     delete: registered room owner only
+//     get: registered member in participantIds (or null-doc probe for own canonical DM); ZERO public chatrooms
+//     list: registered member where uid in participantIds (strictly private rooms & DMs)
+//     create: registered owner with isPublic == false and empty summary; rooms start with [ownerId] and no moderators
+//     update: (a) room admin editing name/topic/icon/moderatorUids/autoMod, (b) room moderator editing topic/autoMod,
+//             (c) room admin/moderator adding 1 mutual friend to participantIds, (d) member leaving or admin/mod removing non-admin,
+//             OR (e) non-blocked member atomic batch summary paired with child message create
+//     delete: registered room admin (ownerId) ONLY (moderators & members cannot delete)
 // - conversations/{conversationId}/keyBoxes/{recipientUid}:
 //     get: recipientUid == uid (and conversation access)
 //     list: denied
-//     create/update: non-blocked member owner or keyBox-holder fulfilling matching keyRequests/{recipientUid}, bound to userKeys.keyVersion
+//     create/update: non-blocked member wrapping key for self or a mutual friend in participantIds (rooms strictly friend-gated)
 //     delete: registered member recipientUid == uid
 // - conversations/{conversationId}/keyRequests/{uid}:
 //     get/list: registered conversation members
@@ -69,7 +71,7 @@ rules_version = '2';
 //     get/list: registered conversation members
 //     create: non-blocked registered member with mandatory PQ-E2EE for text/p2p_media, atomically paired with parent summary
 //     update: denied
-//     delete: registered sender only
+//     delete: registered sender OR room admin OR room moderator
 // - conversations/{conversationId}/typing/{uid}, webcamSessions/{uid}, rtcSignals/{signalId}:
 //     strictly scoped to registered non-blocked conversation participants
 
@@ -219,7 +221,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'displayName', 'handle', 'photoURL',
-          'status', 'statusMessage', 'inviteCode', 'lastSeenAt', 'createdAt'
+          'status', 'statusMessage', 'inviteCode',
+          'age18Confirmed', 'consentVersion', 'consentAcceptedAt',
+          'lastSeenAt', 'createdAt'
         ]) &&
         data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
@@ -229,6 +233,9 @@ service cloud.firestore {
         isValidStatus(data.status) &&
         data.statusMessage is string && data.statusMessage.size() <= 140 &&
         (!('inviteCode' in data) || isValidInviteCode(data.inviteCode)) &&
+        (!('age18Confirmed' in data) || (data.age18Confirmed is bool && data.age18Confirmed == true)) &&
+        (!('consentVersion' in data) || (data.consentVersion is string && data.consentVersion.size() >= 1 && data.consentVersion.size() <= 24)) &&
+        (!('consentAcceptedAt' in data) || data.consentAcceptedAt is timestamp) &&
         data.lastSeenAt is timestamp &&
         data.createdAt is timestamp;
     }
@@ -373,10 +380,6 @@ service cloud.firestore {
         (request.auth.uid == parts[1] || request.auth.uid == parts[2]);
     }
 
-    function isStarterRoomId(conversationId) {
-      return conversationId in ['room-lobby-general', 'room-90s-2000s', 'room-tech-lounge'];
-    }
-
     function isDmBlockedData(convData) {
       return convData.type == 'dm' &&
         convData.participantIds.size() == 2 &&
@@ -391,6 +394,50 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/profiles/$(convData.participantIds[1]));
     }
 
+    function isValidAutoModConfig(cfg) {
+      return cfg is map &&
+        cfg.keys().hasAll([
+          'enabled', 'action', 'filterProfanity', 'filterScams',
+          'filterSpam', 'filterSensitiveInfo', 'contextEscalation', 'blockedTerms'
+        ]) &&
+        cfg.keys().hasOnly([
+          'enabled', 'action', 'filterProfanity', 'filterScams',
+          'filterSpam', 'filterSensitiveInfo', 'contextEscalation', 'blockedTerms'
+        ]) &&
+        cfg.enabled is bool &&
+        cfg.action is string && cfg.action in ['warn', 'hide', 'block'] &&
+        cfg.filterProfanity is bool &&
+        cfg.filterScams is bool &&
+        cfg.filterSpam is bool &&
+        cfg.filterSensitiveInfo is bool &&
+        cfg.contextEscalation is bool &&
+        cfg.blockedTerms is list &&
+        cfg.blockedTerms.size() <= 30 &&
+        (cfg.blockedTerms.size() == 0 || cfg.blockedTerms.join(',').size() <= 1250);
+    }
+
+    function isRoomAdminData(convData) {
+      return convData.type == 'room' && convData.ownerId == request.auth.uid;
+    }
+
+    function isRoomModData(convData) {
+      return convData.type == 'room' &&
+        ('moderatorUids' in convData) &&
+        convData.moderatorUids is list &&
+        request.auth.uid in convData.moderatorUids;
+    }
+
+    function isRoomStaffData(convData) {
+      return isRoomAdminData(convData) || isRoomModData(convData);
+    }
+
+    function isRoomStaff(conversationId) {
+      let convPath = /databases/$(database)/documents/conversations/$(conversationId);
+      return exists(convPath) &&
+        canAccessConversationData(get(convPath).data) &&
+        isRoomStaffData(get(convPath).data);
+    }
+
     function isValidConversation(data, conversationId) {
       return data.keys().hasAll([
           'type', 'isPublic', 'name', 'topic', 'icon', 'ownerId', 'participantIds',
@@ -399,13 +446,13 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'type', 'isPublic', 'name', 'topic', 'icon', 'ownerId', 'participantIds',
+          'moderatorUids', 'autoMod',
           'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId',
           'lastMessageAt', 'createdAt'
         ]) &&
         data.type is string && data.type in ['room', 'dm'] &&
         data.isPublic is bool &&
-        ((data.type == 'room' && data.isPublic == true) ||
-         (data.type == 'dm' && data.isPublic == false)) &&
+        data.isPublic == false &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
         data.topic is string && data.topic.size() <= 160 &&
         data.icon is string && data.icon.size() <= 16 &&
@@ -414,7 +461,17 @@ service cloud.firestore {
         data.participantIds.size() >= 1 &&
         data.participantIds.size() <= 50 &&
         data.participantIds.size() == data.participantIds.toSet().size() &&
-        ((data.type == 'room' && !conversationId.matches('^dm_.*')) ||
+        (!('moderatorUids' in data) ||
+          (data.type == 'room' &&
+           data.moderatorUids is list &&
+           data.moderatorUids.size() <= 10 &&
+           data.moderatorUids.size() == data.moderatorUids.toSet().size() &&
+           data.participantIds.hasAll(data.moderatorUids) &&
+           !(data.ownerId in data.moderatorUids))) &&
+        (!('autoMod' in data) || (data.type == 'room' && isValidAutoModConfig(data.autoMod))) &&
+        ((data.type == 'room' &&
+          !conversationId.matches('^dm_.*') &&
+          data.ownerId in data.participantIds) ||
          (data.type == 'dm' &&
           data.participantIds.size() == 2 &&
           data.participantIds[0] is string &&
@@ -430,7 +487,7 @@ service cloud.firestore {
     }
 
     function canAccessConversationData(convData) {
-      return convData.isPublic == true || request.auth.uid in convData.participantIds;
+      return convData.isPublic == false && request.auth.uid in convData.participantIds;
     }
 
     function canAccessConversation(conversationId) {
@@ -450,7 +507,12 @@ service cloud.firestore {
       let convPath = /databases/$(database)/documents/conversations/$(conversationId);
       return exists(convPath) &&
         exists(/databases/$(database)/documents/userKeys/$(recipientUid)) &&
-        (get(convPath).data.isPublic == true || recipientUid in get(convPath).data.participantIds);
+        recipientUid in get(convPath).data.participantIds &&
+        (get(convPath).data.type == 'dm' ||
+         recipientUid == request.auth.uid ||
+         (areMutualBuddies(request.auth.uid, recipientUid) &&
+          !isBlockedBy(recipientUid, request.auth.uid) &&
+          !isBlockedBy(request.auth.uid, recipientUid)));
     }
 
     function callerHoldsKeyBox(conversationId) {
@@ -538,10 +600,69 @@ service cloud.firestore {
         matchesCreatedMessageSummary(/databases/$(database)/documents/conversations/$(conversationId)/messages/$(request.resource.data.lastMessageId));
     }
 
-    function isValidRoomOwnerEdit() {
+    function isValidRoomAdminEdit() {
+      return isRoomAdminData(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'topic', 'icon', 'moderatorUids', 'autoMod'
+        ]);
+    }
+
+    function isValidRoomModEdit() {
+      return isRoomModData(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'topic', 'autoMod'
+        ]);
+    }
+
+    function isValidRoomMemberAdd() {
+      let addedUid = request.resource.data.participantIds[request.resource.data.participantIds.size() - 1];
+      return isRoomStaffData(resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantIds']) &&
+        request.resource.data.participantIds.size() == resource.data.participantIds.size() + 1 &&
+        request.resource.data.participantIds.hasAll(resource.data.participantIds) &&
+        addedUid is string &&
+        addedUid.size() >= 1 &&
+        addedUid.size() <= 128 &&
+        !(addedUid in resource.data.participantIds) &&
+        exists(/databases/$(database)/documents/profiles/$(addedUid)) &&
+        areMutualBuddies(request.auth.uid, addedUid) &&
+        !isBlockedBy(addedUid, request.auth.uid) &&
+        !isBlockedBy(request.auth.uid, addedUid);
+    }
+
+    function isValidRoomSelfLeave() {
+      return request.auth.uid != resource.data.ownerId &&
+        request.auth.uid in resource.data.participantIds &&
+        !(request.auth.uid in request.resource.data.participantIds) &&
+        (areImmutableFieldsUnchanged(['moderatorUids']) ||
+         (('moderatorUids' in resource.data) &&
+          ('moderatorUids' in request.resource.data) &&
+          request.auth.uid in resource.data.moderatorUids &&
+          resource.data.moderatorUids.hasAll(request.resource.data.moderatorUids) &&
+          request.resource.data.moderatorUids.size() == resource.data.moderatorUids.size() - 1 &&
+          !(request.auth.uid in request.resource.data.moderatorUids)));
+    }
+
+    function isValidRoomAdminKick() {
+      return isRoomAdminData(resource.data) &&
+        (areImmutableFieldsUnchanged(['moderatorUids']) ||
+         (('moderatorUids' in resource.data) &&
+          ('moderatorUids' in request.resource.data) &&
+          resource.data.moderatorUids.hasAll(request.resource.data.moderatorUids)));
+    }
+
+    function isValidRoomModKick() {
+      return isRoomModData(resource.data) &&
+        areImmutableFieldsUnchanged(['moderatorUids']);
+    }
+
+    function isValidRoomMemberRemove() {
       return resource.data.type == 'room' &&
-        resource.data.ownerId == request.auth.uid &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'topic', 'icon']);
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['participantIds', 'moderatorUids']) &&
+        request.resource.data.participantIds.size() == resource.data.participantIds.size() - 1 &&
+        resource.data.participantIds.hasAll(request.resource.data.participantIds) &&
+        resource.data.ownerId in request.resource.data.participantIds &&
+        (isValidRoomSelfLeave() || isValidRoomAdminKick() || isValidRoomModKick());
     }
 
     function isValidMessage(data) {
@@ -626,6 +747,28 @@ service cloud.firestore {
         data.createdAt == request.time;
     }
 
+    function hasAllConsentFields(data) {
+      return ('age18Confirmed' in data) &&
+        ('consentVersion' in data) &&
+        ('consentAcceptedAt' in data);
+    }
+
+    function hasNoConsentFields(data) {
+      return !('age18Confirmed' in data) &&
+        !('consentVersion' in data) &&
+        !('consentAcceptedAt' in data);
+    }
+
+    function isValidProfileConsentUpdate() {
+      let nextHasAll = hasAllConsentFields(request.resource.data);
+      let nextHasNone = hasNoConsentFields(request.resource.data);
+      let prevHadAny = !hasNoConsentFields(resource.data);
+      let consentChanged = !areImmutableFieldsUnchanged(['age18Confirmed', 'consentVersion', 'consentAcceptedAt']);
+      return (nextHasAll || nextHasNone) &&
+        (!prevHadAny || nextHasAll) &&
+        (!consentChanged || (nextHasAll && request.resource.data.age18Confirmed == true && request.resource.data.consentAcceptedAt == request.time));
+    }
+
     match /profiles/{uid} {
       allow get: if isOwner(uid) ||
         (isRegisteredMember() &&
@@ -636,11 +779,15 @@ service cloud.firestore {
         isValidProfile(request.resource.data, uid) &&
         'inviteCode' in request.resource.data &&
         hasValidClaimedInvite(request.resource.data.inviteCode) &&
+        hasAllConsentFields(request.resource.data) &&
+        request.resource.data.age18Confirmed == true &&
+        request.resource.data.consentAcceptedAt == request.time &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.lastSeenAt == request.time;
       allow update: if isOwner(uid) &&
         isValidProfile(request.resource.data, uid) &&
         areImmutableFieldsUnchanged(['uid', 'createdAt', 'inviteCode']) &&
+        isValidProfileConsentUpdate() &&
         request.resource.data.lastSeenAt == request.time;
       allow delete: if isOwner(uid);
     }
@@ -768,7 +915,7 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow get: if isRegisteredMember() && (
         (resource != null && canAccessConversationData(resource.data)) ||
-        (resource == null && (isParticipantDmId(conversationId) || isStarterRoomId(conversationId)))
+        (resource == null && isParticipantDmId(conversationId))
       );
       allow list: if isRegisteredMember() && canAccessConversationData(resource.data);
       allow create: if isRegisteredMember() &&
@@ -781,18 +928,46 @@ service cloud.firestore {
         request.resource.data.lastMessageSender == '' &&
         request.resource.data.lastMessageSenderId == '' &&
         ((request.resource.data.type == 'room' &&
-          request.resource.data.participantIds == [request.auth.uid]) ||
+          request.resource.data.participantIds == [request.auth.uid] &&
+          (!('moderatorUids' in request.resource.data) || request.resource.data.moderatorUids.size() == 0)) ||
          (request.resource.data.type == 'dm' &&
           request.auth.uid in request.resource.data.participantIds &&
           isDmValidParticipants(request.resource.data) &&
           !isDmBlockedData(request.resource.data)));
       allow update: if isRegisteredMember() &&
         isValidConversation(request.resource.data, conversationId) &&
-        areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
-        isValidRoomOwnerEdit();
+        areImmutableFieldsUnchanged([
+          'type', 'isPublic', 'ownerId', 'participantIds', 'createdAt',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId', 'lastMessageAt'
+        ]) &&
+        isValidRoomAdminEdit();
       allow update: if isRegisteredMember() &&
         isValidConversation(request.resource.data, conversationId) &&
-        areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
+        areImmutableFieldsUnchanged([
+          'type', 'isPublic', 'ownerId', 'participantIds', 'moderatorUids', 'name', 'icon', 'createdAt',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId', 'lastMessageAt'
+        ]) &&
+        isValidRoomModEdit();
+      allow update: if isRegisteredMember() &&
+        isValidConversation(request.resource.data, conversationId) &&
+        areImmutableFieldsUnchanged([
+          'type', 'isPublic', 'ownerId', 'moderatorUids', 'autoMod', 'name', 'topic', 'icon', 'createdAt',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId', 'lastMessageAt'
+        ]) &&
+        isValidRoomMemberAdd();
+      allow update: if isRegisteredMember() &&
+        isValidConversation(request.resource.data, conversationId) &&
+        areImmutableFieldsUnchanged([
+          'type', 'isPublic', 'ownerId', 'autoMod', 'name', 'topic', 'icon', 'createdAt',
+          'lastMessageId', 'lastMessageText', 'lastMessageSender', 'lastMessageSenderId', 'lastMessageAt'
+        ]) &&
+        isValidRoomMemberRemove();
+      allow update: if isRegisteredMember() &&
+        isValidConversation(request.resource.data, conversationId) &&
+        areImmutableFieldsUnchanged([
+          'type', 'isPublic', 'ownerId', 'participantIds', 'moderatorUids', 'autoMod',
+          'name', 'topic', 'icon', 'createdAt'
+        ]) &&
         isValidSummaryUpdate(conversationId);
       allow delete: if isRegisteredMember() &&
         resource.data.type == 'room' &&
@@ -808,7 +983,8 @@ service cloud.firestore {
           matchesRecipientUserKeyVersion(recipientUid, request.resource.data.keyVersion) &&
           (isConversationOwner(conversationId) ||
            (callerHoldsKeyBox(conversationId) &&
-            hasMatchingKeyRequest(conversationId, recipientUid, request.resource.data.keyVersion)));
+            (isRoomStaff(conversationId) ||
+             hasMatchingKeyRequest(conversationId, recipientUid, request.resource.data.keyVersion))));
         allow update: if isAuthenticated() &&
           canSendToConversation(conversationId) &&
           isValidKeyBoxRecipient(conversationId, recipientUid) &&
@@ -845,7 +1021,8 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageAt == request.time &&
           getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageText == request.resource.data.text;
         allow update: if false;
-        allow delete: if isRegisteredMember() && resource.data.senderId == request.auth.uid;
+        allow delete: if canAccessConversation(conversationId) &&
+          (resource.data.senderId == request.auth.uid || isRoomStaff(conversationId));
       }
 
       match /typing/{uid} {

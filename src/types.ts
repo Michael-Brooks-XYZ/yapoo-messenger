@@ -8,6 +8,8 @@ export type PresenceStatus =
   | 'invisible'
   | 'offline';
 
+export const CONSENT_VERSION = '2026-01';
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -16,9 +18,36 @@ export interface UserProfile {
   status: PresenceStatus;
   statusMessage: string;
   inviteCode?: string;
+  age18Confirmed?: boolean;
+  consentVersion?: string;
+  consentAcceptedAt?: Timestamp | null;
   lastSeenAt: Timestamp | null;
   createdAt: Timestamp | null;
 }
+
+export type AutoModAction = 'warn' | 'hide' | 'block';
+
+export interface AutoModConfig {
+  enabled: boolean;
+  action: AutoModAction;
+  filterProfanity: boolean;
+  filterScams: boolean;
+  filterSpam: boolean;
+  filterSensitiveInfo: boolean;
+  contextEscalation: boolean;
+  blockedTerms: string[];
+}
+
+export const DEFAULT_AUTO_MOD_CONFIG: AutoModConfig = {
+  enabled: false,
+  action: 'hide',
+  filterProfanity: true,
+  filterScams: true,
+  filterSpam: true,
+  filterSensitiveInfo: true,
+  contextEscalation: true,
+  blockedTerms: [],
+};
 
 export type InviteChannel = 'email' | 'sms' | 'link';
 
@@ -135,12 +164,38 @@ export interface Conversation {
   icon: string;
   ownerId: string;
   participantIds: string[];
+  moderatorUids?: string[];
+  autoMod?: AutoModConfig;
   lastMessageId: string;
   lastMessageText: string;
   lastMessageSender: string;
   lastMessageSenderId: string;
   lastMessageAt: Timestamp | null;
   createdAt: Timestamp | null;
+}
+
+export function isRoomAdmin(conv: Conversation | null | undefined, uid: string | null | undefined): boolean {
+  return Boolean(conv && uid && conv.type === 'room' && conv.ownerId === uid);
+}
+
+export function isRoomModerator(
+  conv: Conversation | null | undefined,
+  uid: string | null | undefined
+): boolean {
+  return Boolean(
+    conv &&
+      uid &&
+      conv.type === 'room' &&
+      Array.isArray(conv.moderatorUids) &&
+      conv.moderatorUids.includes(uid)
+  );
+}
+
+export function canModerateRoom(
+  conv: Conversation | null | undefined,
+  uid: string | null | undefined
+): boolean {
+  return isRoomAdmin(conv, uid) || isRoomModerator(conv, uid);
 }
 
 export type MessageKind = 'text' | 'buzz' | 'p2p_media';

@@ -852,7 +852,7 @@ export function BuddySidebar({
           </div>
         )}
 
-        {/* Chat Rooms */}
+        {/* Private Friend Chat Rooms (No Public Rooms) */}
         {showRoomsSection && (
           <div className="group-block">
             <div className="group-header">
@@ -863,7 +863,7 @@ export function BuddySidebar({
                 onClick={() => toggleGroup('rooms')}
               >
                 {openGroups.rooms ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                <span>Chat Rooms</span>
+                <span>Friend Rooms</span>
                 <span className="group-count">{filteredRooms.length}</span>
               </button>
               <button type="button" className="group-add-btn" onClick={onOpenCreateRoom}>
@@ -873,10 +873,17 @@ export function BuddySidebar({
             {openGroups.rooms && (
               <div>
                 {filteredRooms.length === 0 ? (
-                  <div className="empty-group-hint">No matching rooms. Create one!</div>
+                  <div className="empty-group-hint">
+                    Private rooms between friends only. Tap <strong>+ New</strong> to start one!
+                  </div>
                 ) : (
                   filteredRooms.map((room) => {
                     const unread = unreadCounts[room.id] || 0;
+                    const isAdmin = myProfile?.uid && room.ownerId === myProfile.uid;
+                    const isMod =
+                      myProfile?.uid &&
+                      Array.isArray(room.moderatorUids) &&
+                      room.moderatorUids.includes(myProfile.uid);
                     return (
                       <button
                         key={room.id}
@@ -889,7 +896,10 @@ export function BuddySidebar({
                         </span>
                         <div className="item-body">
                           <div className="item-top">
-                            <span className="item-title">{room.name}</span>
+                            <span className="item-title">
+                              {room.name}
+                              {isAdmin ? ' 👑' : isMod ? ' 🛡️' : ''}
+                            </span>
                             {room.lastMessageAt && (
                               <span className="item-time">
                                 {formatShortTime(room.lastMessageAt)}
@@ -899,7 +909,7 @@ export function BuddySidebar({
                           <div className="item-sub">
                             {room.lastMessageText
                               ? `${room.lastMessageSender}: ${room.lastMessageText}`
-                              : room.topic || 'Private chat room'}
+                              : room.topic || `${room.participantIds.length} friends · Private`}
                           </div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}

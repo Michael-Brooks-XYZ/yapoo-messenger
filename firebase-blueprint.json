@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "User Profile",
-      "description": "Private profile and presence state readable only by self, mutually accepted friends, or active DM counterparts (never listable).",
+      "description": "Private profile and presence state readable only by self, mutually accepted friends, or active DM counterparts (never listable). Records 18+ age confirmation and nostalgia/privacy service consent.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -12,6 +12,9 @@
         "status": { "type": "string", "maxLength": 20 },
         "statusMessage": { "type": "string", "maxLength": 140 },
         "inviteCode": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "age18Confirmed": { "type": "boolean" },
+        "consentVersion": { "type": "string", "maxLength": 24 },
+        "consentAcceptedAt": { "type": "string" },
         "lastSeenAt": { "type": "string" },
         "createdAt": { "type": "string" }
       },
@@ -90,7 +93,7 @@
     },
     "Conversation": {
       "title": "Conversation",
-      "description": "A chat room or friend-only 1:1 direct message conversation.",
+      "description": "A strictly private friends-only chatroom (isPublic=false, admin owner + optional moderators + optional on-device autoMod config) or 1:1 direct message conversation.",
       "type": "object",
       "properties": {
         "type": { "type": "string", "maxLength": 10 },
@@ -100,6 +103,8 @@
         "icon": { "type": "string", "maxLength": 16 },
         "ownerId": { "type": "string", "maxLength": 128 },
         "participantIds": { "type": "array" },
+        "moderatorUids": { "type": "array" },
+        "autoMod": { "type": "object" },
         "lastMessageId": { "type": "string", "maxLength": 128 },
         "lastMessageText": { "type": "string", "maxLength": 200 },
         "lastMessageSender": { "type": "string", "maxLength": 60 },

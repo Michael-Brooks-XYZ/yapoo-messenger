@@ -39,7 +39,14 @@ import {
   type NotificationSettings,
 } from '../notifications';
 import { PQ_ALGORITHM, type StoredDeviceIdentity } from '../crypto/pqe2ee';
-import { getMuteScope, type BlockEntry, type MuteEntry, type MuteScope } from '../types';
+import {
+  getMuteScope,
+  type AutoModAction,
+  type AutoModConfig,
+  type BlockEntry,
+  type MuteEntry,
+  type MuteScope,
+} from '../types';
 import {
   applyServerConfig,
   getInstalledAndroidVersion,
@@ -65,6 +72,7 @@ interface SettingsModalProps {
   deviceIdentity: StoredDeviceIdentity | null;
   mutes: MuteEntry[];
   blocks: BlockEntry[];
+  personalAutoMod: AutoModConfig;
   partnerSecurity?: {
     displayName: string;
     fingerprint: string | null;
@@ -77,6 +85,7 @@ interface SettingsModalProps {
   onCheckAppUpdates: () => Promise<GitHubReleaseInfo | null>;
   onInstallAppUpdate: () => void;
   onApplyWebUpdate: () => void;
+  onUpdatePersonalAutoMod: (next: AutoModConfig) => void;
   onUpdateSoundSettings: (next: SoundSettings) => void;
   onUpdateNotificationSettings: (next: NotificationSettings) => void;
   onEnablePushNotifications: () => Promise<{ ok: boolean; message: string }>;
@@ -103,6 +112,7 @@ export function SettingsModal({
   deviceIdentity,
   mutes,
   blocks,
+  personalAutoMod,
   partnerSecurity,
   latestRelease,
   webUpdateAvailable,
@@ -110,6 +120,7 @@ export function SettingsModal({
   onCheckAppUpdates,
   onInstallAppUpdate,
   onApplyWebUpdate,
+  onUpdatePersonalAutoMod,
   onUpdateSoundSettings,
   onUpdateNotificationSettings,
   onEnablePushNotifications,
@@ -127,6 +138,9 @@ export function SettingsModal({
   onClose,
 }: SettingsModalProps) {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [customTermsInput, setCustomTermsInput] = useState(() =>
+    (personalAutoMod.blockedTerms || []).join(', ')
+  );
   const [copiedFp, setCopiedFp] = useState(false);
   const [securityMsg, setSecurityMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [mp3Msg, setMp3Msg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -892,6 +906,19 @@ export function SettingsModal({
               </>
             ) : null}
 
+            <div className="fingerprint-box" style={{ marginTop: 10 }}>
+              <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <ShieldCheck size={14} color="var(--brand)" /> 18+ Legal, Nostalgia &amp; Zero-Logging Notice
+              </div>
+              <div className="settings-row-sub" style={{ lineHeight: 1.5, marginTop: 4 }}>
+                YaPoo! Messenger is strictly for adults <strong>18 and over</strong> and built purely
+                for nostalgia purposes. Our services <strong>do not log or read your chats</strong> —
+                all messages are completely end-to-end encrypted on your device, and photos, audio,
+                and video calls run peer-to-peer. Chat rooms are never public; users must be friends
+                before messages can be read between each other.
+              </div>
+            </div>
+
             <div className="modal-actions">
               <button type="button" className="primary-btn" onClick={onClose}>
                 Done
@@ -900,9 +927,157 @@ export function SettingsModal({
           </div>
         )}
 
-        {/* PRIVACY / MUTED & BLOCKED TAB */}
+        {/* PRIVACY / AUTO-MOD, MUTED & BLOCKED TAB */}
         {tab === 'privacy' && (
           <div className="settings-panel">
+            <div className="fingerprint-box">
+              <div className="settings-card-row" style={{ marginBottom: 6 }}>
+                <div>
+                  <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldCheck size={14} color="var(--brand)" /> Personal Auto-Moderation
+                  </div>
+                  <div className="settings-row-sub">
+                    100% on-device content &amp; context filter (never logs or sends messages to any server).
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={personalAutoMod.enabled}
+                  className={`toggle-pill ${personalAutoMod.enabled ? 'on' : ''}`}
+                  onClick={() =>
+                    onUpdatePersonalAutoMod({
+                      ...personalAutoMod,
+                      enabled: !personalAutoMod.enabled,
+                    })
+                  }
+                >
+                  <span className="toggle-knob" />
+                </button>
+              </div>
+
+              {personalAutoMod.enabled && (
+                <div className="automod-controls-body">
+                  <div className="field-label" style={{ marginBottom: 4 }}>
+                    When a message matches:
+                  </div>
+                  <div className="mute-scope-chips" style={{ marginBottom: 10 }}>
+                    {(
+                      [
+                        { id: 'warn', label: 'Warn' },
+                        { id: 'hide', label: 'Hide behind shield' },
+                        { id: 'block', label: 'Block sending' },
+                      ] as { id: AutoModAction; label: string }[]
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`mute-chip ${personalAutoMod.action === opt.id ? 'active' : ''}`}
+                        onClick={() =>
+                          onUpdatePersonalAutoMod({ ...personalAutoMod, action: opt.id })
+                        }
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="automod-check-grid">
+                    <label className="automod-check-row">
+                      <input
+                        type="checkbox"
+                        checked={personalAutoMod.filterProfanity}
+                        onChange={(e) =>
+                          onUpdatePersonalAutoMod({
+                            ...personalAutoMod,
+                            filterProfanity: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Filter profanity &amp; abusive language</span>
+                    </label>
+                    <label className="automod-check-row">
+                      <input
+                        type="checkbox"
+                        checked={personalAutoMod.filterScams}
+                        onChange={(e) =>
+                          onUpdatePersonalAutoMod({
+                            ...personalAutoMod,
+                            filterScams: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Filter scam &amp; phishing links</span>
+                    </label>
+                    <label className="automod-check-row">
+                      <input
+                        type="checkbox"
+                        checked={personalAutoMod.filterSpam}
+                        onChange={(e) =>
+                          onUpdatePersonalAutoMod({
+                            ...personalAutoMod,
+                            filterSpam: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Filter spam, shouting &amp; link floods</span>
+                    </label>
+                    <label className="automod-check-row">
+                      <input
+                        type="checkbox"
+                        checked={personalAutoMod.filterSensitiveInfo}
+                        onChange={(e) =>
+                          onUpdatePersonalAutoMod({
+                            ...personalAutoMod,
+                            filterSensitiveInfo: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Guard against accidental SSN / card numbers</span>
+                    </label>
+                    <label className="automod-check-row">
+                      <input
+                        type="checkbox"
+                        checked={personalAutoMod.contextEscalation}
+                        onChange={(e) =>
+                          onUpdatePersonalAutoMod({
+                            ...personalAutoMod,
+                            contextEscalation: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>Context check (rapid floods, repeats &amp; heated escalation)</span>
+                    </label>
+                  </div>
+
+                  <div style={{ marginTop: 8 }}>
+                    <label className="field-label" htmlFor="personal-automod-terms">
+                      Custom blocked words (comma-separated)
+                    </label>
+                    <input
+                      id="personal-automod-terms"
+                      className="field-input"
+                      placeholder="e.g. spoiler, promo, crypto"
+                      value={customTermsInput}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomTermsInput(val);
+                        const parsed = val
+                          .split(',')
+                          .map((w) => w.trim().toLowerCase())
+                          .filter((w) => w.length >= 2 && w.length <= 40)
+                          .slice(0, 30);
+                        onUpdatePersonalAutoMod({
+                          ...personalAutoMod,
+                          blockedTerms: Array.from(new Set(parsed)),
+                        });
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
             <div className="fingerprint-box">
               <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <BellOff size={14} color="var(--brand)" /> Muted Friends ({mutes.length})

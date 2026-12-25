@@ -117,6 +117,10 @@ import {
   type ConversationKeyBox,
   type ConversationKeyRequest,
   type DecryptedChatMessage,
+  CONSENT_VERSION,
+  DEFAULT_AUTO_MOD_CONFIG,
+  isRoomAdmin,
+  type AutoModConfig,
   type FriendRequest,
   type HandleLookup,
   type Invitation,
@@ -132,6 +136,13 @@ import {
   type ViewportPreference,
   type WebcamSession,
 } from './types';
+import {
+  evaluateMessageModeration,
+  loadPersonalAutoMod,
+  mergeAutoModConfigs,
+  normalizeAutoModConfig,
+  savePersonalAutoMod,
+} from './moderation/autoMod';
 import { Avatar } from './components/Avatar';
 import { AcceptFriendModal } from './components/AcceptFriendModal';
 import { BuddySidebar } from './components/BuddySidebar';
@@ -152,6 +163,7 @@ import {
   type BeforeInstallPromptEvent,
 } from './components/PwaInstallPrompt';
 import { RetroWebcamModal } from './components/RetroWebcamModal';
+import { RoomSettingsModal } from './components/RoomSettingsModal';
 import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 
 const ENCRYPTED_PLACEHOLDER = '🔒 Encrypted message';
@@ -159,27 +171,6 @@ const P2P_PHOTO_PLACEHOLDER = '📷 P2P Encrypted Photo';
 const P2P_AUDIO_PLACEHOLDER = '🎵 P2P Encrypted Audio';
 const ANIMATIONS_STORAGE_KEY = 'yapoo_animations_enabled_v1';
 const PENDING_INVITE_STORAGE_KEY = 'yapoo_pending_invite_v1';
-
-const DEFAULT_ROOMS = [
-  {
-    id: 'room-lobby-general',
-    name: 'Lobby — General',
-    topic: 'Welcome to YaPoo! Messenger — private chats, emoticons, and BUZZ!!',
-    icon: '💬',
-  },
-  {
-    id: 'room-90s-2000s',
-    name: '90s & 2000s Nostalgia',
-    topic: 'Throwback tunes, classic games, and dial-up era stories',
-    icon: '📼',
-  },
-  {
-    id: 'room-tech-lounge',
-    name: 'Tech & Self-Hosting Lounge',
-    topic: 'Docker setups, private messaging, and weekend builds',
-    icon: '🐳',
-  },
-];
 
 function extractInviteCode(raw: string): string | null {
   const trimmed = raw.trim();
@@ -341,6 +332,10 @@ export function App() {
   const [toast, setToast] = useState<{ text: string; variant?: 'default' | 'buzz' } | null>(null);
 
   const [showCreateRoom, setShowCreateRoom] = useState(false);
+  const [showRoomSettings, setShowRoomSettings] = useState(false);
+  const [personalAutoMod, setPersonalAutoMod] = useState<AutoModConfig>(() =>
+    loadPersonalAutoMod()
+  );
   const [showSendFriendRequest, setShowSendFriendRequest] = useState(false);
   const [showStartDm, setShowStartDm] = useState(false);
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -416,7 +411,6 @@ export function App() {
   const incomingReqIdsRef = useRef<Set<string>>(new Set());
   const typingTimerRef = useRef<number | null>(null);
   const lastTypingWriteRef = useRef<number>(0);
-  const seededRoomsRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
   const deepLinkAppliedRef = useRef(false);
 
@@ -1092,6 +1086,9 @@ export function App() {
               status: 'available',
               statusMessage: 'Private & encrypted!',
               inviteCode: code,
+              age18Confirmed: true,
+              consentVersion: CONSENT_VERSION,
+              consentAcceptedAt: serverTimestamp(),
               lastSeenAt: serverTimestamp(),
               createdAt: serverTimestamp(),
             });
@@ -1201,48 +1198,27 @@ export function App() {
     [user, claimInviteAndJoin, showToast]
   );
 
-  // Seed default starter rooms once when a registered member sees an empty rooms list
-  const seedDefaultRooms = useCallback(
-    async (uid: string, identity: StoredDeviceIdentity | null) => {
-      if (seededRoomsRef.current) return;
-      seededRoomsRef.current = true;
-      for (const starter of DEFAULT_ROOMS) {
-        const ref = doc(db, 'conversations', starter.id);
-        try {
-          const existing = await getDoc(ref);
-          if (!existing.exists()) {
-            await setDoc(ref, {
-              type: 'room',
-              isPublic: true,
-              name: starter.name,
-              topic: starter.topic,
-              icon: starter.icon,
-              ownerId: uid,
-              participantIds: [uid],
-              lastMessageId: '',
-              lastMessageText: '',
-              lastMessageSender: '',
-              lastMessageSenderId: '',
-              lastMessageAt: serverTimestamp(),
-              createdAt: serverTimestamp(),
-            });
-            if (identity) {
-              const cek = generateConversationKeyBytes();
-              cekCacheRef.current.set(starter.id, cek);
-              await writeKeyBoxForRecipient(starter.id, cek, uid, uid, {
-                pqPublicKey: identity.pqPublicKeyB64,
-                ecdhPublicKey: identity.ecdhPublicKeyB64,
-                keyVersion: identity.keyVersion,
-              });
-            }
-          }
-        } catch {
-          // Ignore race condition if created simultaneously
-        }
-      }
-    },
-    [writeKeyBoxForRecipient]
-  );
+  const updatePersonalAutoMod = useCallback((next: AutoModConfig) => {
+    const normalized = normalizeAutoModConfig(next);
+    setPersonalAutoMod(normalized);
+    savePersonalAutoMod(normalized);
+  }, []);
+
+  const handleAcceptConsent = useCallback(async () => {
+    if (!user) return;
+    try {
+      await updateDoc(doc(db, 'profiles', user.uid), {
+        age18Confirmed: true,
+        consentVersion: CONSENT_VERSION,
+        consentAcceptedAt: serverTimestamp(),
+        lastSeenAt: serverTimestamp(),
+      });
+      setMemberStatus('member');
+      showToast('Thank you for confirming. Welcome to YaPoo! Messenger!');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
+    }
+  }, [user, showToast]);
 
   // 1. Auth & Invite-Only Gate Check
   useEffect(() => {
@@ -1275,6 +1251,7 @@ export function App() {
         setReviewingRequest(null);
         setEditingFriend(null);
         setSettingsModalTab(null);
+        setShowRoomSettings(false);
         setActiveWebcamCall(null);
         setDmWebcamSessionsMap(new Map());
         setIncomingWebcamInvite(null);
@@ -1282,7 +1259,6 @@ export function App() {
         knownLiveWebcamsRef.current.clear();
         dismissedWebcamInvitesRef.current.clear();
         cekCacheRef.current.clear();
-        seededRoomsRef.current = false;
         convInitLoadedRef.current = false;
         convBuzzSeenRef.current.clear();
         incomingReqsInitRef.current = false;
@@ -1334,7 +1310,11 @@ export function App() {
             }
           }
 
-          setMemberStatus('member');
+          if (!existing.age18Confirmed || !existing.consentVersion) {
+            setMemberStatus('consent_required');
+          } else {
+            setMemberStatus('member');
+          }
         } else {
           // Brand-new user: MUST have an invitation from an existing member to join!
           let pendingCode = readPendingInviteCode();
@@ -1531,46 +1511,36 @@ export function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'blocks')
     );
 
-    // 8. Public chat rooms
-    const unsubRooms = onSnapshot(
-      query(collection(db, 'conversations'), where('isPublic', '==', true)),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => ({
-            id: d.id,
-            ...(d.data() as Omit<Conversation, 'id'>),
-          }))
-          .sort((a, b) => a.name.localeCompare(b.name));
-        setRooms(list);
-        if (list.length === 0) {
-          seedDefaultRooms(currentUser.uid, deviceIdentity).catch(() => {});
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'conversations')
-    );
-
-    // 9. Caller's private direct messages
-    const unsubDms = onSnapshot(
+    // 8. Caller's strictly private conversations (friends-only chatrooms + 1:1 DMs; zero public rooms!)
+    const unsubConversations = onSnapshot(
       query(
         collection(db, 'conversations'),
+        where('isPublic', '==', false),
         where('participantIds', 'array-contains', currentUser.uid)
       ),
       (snap) => {
-        const list = snap.docs
+        const allPrivate = snap.docs
           .map((d) => ({
             id: d.id,
             ...(d.data() as Omit<Conversation, 'id'>),
           }))
-          .filter((c) => c.type === 'dm' && !c.isPublic);
-        setDms(list);
+          .filter((c) => !c.isPublic);
+
+        const roomList = allPrivate
+          .filter((c) => c.type === 'room')
+          .sort((a, b) => a.name.localeCompare(b.name));
+        setRooms(roomList);
+
+        const dmList = allPrivate.filter((c) => c.type === 'dm');
+        setDms(dmList);
 
         if (!convInitLoadedRef.current) {
           convInitLoadedRef.current = true;
-          for (const c of list) {
+          for (const c of allPrivate) {
             if (c.lastMessageId) convBuzzSeenRef.current.set(c.id, c.lastMessageId);
           }
         } else {
-          for (const c of list) {
+          for (const c of allPrivate) {
             const prevId = convBuzzSeenRef.current.get(c.id);
             if (c.lastMessageId && c.lastMessageId !== prevId) {
               convBuzzSeenRef.current.set(c.id, c.lastMessageId);
@@ -1606,7 +1576,9 @@ export function App() {
                     void showSystemNotification({
                       title: 'YaPoo! Messenger',
                       body: ns.showSenderOnLockScreen
-                        ? `New private message from ${senderLabel}`
+                        ? c.type === 'room'
+                          ? `${senderLabel} in ${c.name}`
+                          : `New private message from ${senderLabel}`
                         : 'New private message',
                       tag: c.lastMessageId,
                       conversationId: c.id,
@@ -1631,10 +1603,9 @@ export function App() {
       unsubInvites();
       unsubMutes();
       unsubBlocks();
-      unsubRooms();
-      unsubDms();
+      unsubConversations();
     };
-  }, [user, memberStatus, deviceIdentity, seedDefaultRooms, triggerFullScreenBuzz, resolveSenderLabel]);
+  }, [user, memberStatus, deviceIdentity, triggerFullScreenBuzz, resolveSenderLabel]);
 
   // Subscribe ONLY to accepted buddies & active DM counterparts' profiles (zero directory!)
   useEffect(() => {
@@ -1809,9 +1780,16 @@ export function App() {
         if (cancelled) return;
         const myCek = cekCacheRef.current.get(convId);
         if (!myCek) return;
+        const convObj = allConversationsMap.get(convId);
         for (const d of snap.docs) {
           const req = d.data() as ConversationKeyRequest;
           if (req.uid === user.uid || blockedUidsRef.current.has(req.uid)) continue;
+          if (
+            convObj?.type === 'room' &&
+            !buddiesRef.current.some((b) => b.contactUid === req.uid)
+          ) {
+            continue;
+          }
           try {
             const keySnap = await getDoc(doc(db, 'userKeys', req.uid));
             if (!keySnap.exists()) continue;
@@ -2844,17 +2822,29 @@ export function App() {
   );
 
   const handleCreateRoom = useCallback(
-    async (name: string, topic: string, icon: string) => {
+    async (
+      name: string,
+      topic: string,
+      icon: string,
+      selectedFriendUids: string[],
+      enableAutoMod: boolean
+    ) => {
       if (!user) return;
       try {
+        const autoModConfig: AutoModConfig = {
+          ...DEFAULT_AUTO_MOD_CONFIG,
+          enabled: enableAutoMod,
+        };
         const created = await addDoc(collection(db, 'conversations'), {
           type: 'room',
-          isPublic: true,
+          isPublic: false,
           name: Array.from(name).slice(0, 80).join(''),
           topic: Array.from(topic).slice(0, 160).join(''),
           icon: Array.from(icon).slice(0, 16).join(''),
           ownerId: user.uid,
           participantIds: [user.uid],
+          moderatorUids: [],
+          autoMod: autoModConfig,
           lastMessageId: '',
           lastMessageText: '',
           lastMessageSender: '',
@@ -2862,38 +2852,204 @@ export function App() {
           lastMessageAt: serverTimestamp(),
           createdAt: serverTimestamp(),
         });
+
+        let roomCek: Uint8Array | null = null;
         if (deviceIdentity) {
-          const cek = generateConversationKeyBytes();
-          cekCacheRef.current.set(created.id, cek);
-          await writeKeyBoxForRecipient(created.id, cek, user.uid, user.uid, {
+          roomCek = generateConversationKeyBytes();
+          cekCacheRef.current.set(created.id, roomCek);
+          await writeKeyBoxForRecipient(created.id, roomCek, user.uid, user.uid, {
             pqPublicKey: deviceIdentity.pqPublicKeyB64,
             ecdhPublicKey: deviceIdentity.ecdhPublicKeyB64,
             keyVersion: deviceIdentity.keyVersion,
           });
         }
+
+        // Add each selected mutual friend (one-by-one so Firestore rules verify mutual friendship) and wrap E2EE room key
+        const currentParticipants = [user.uid];
+        let addedCount = 0;
+        for (const friendUid of selectedFriendUids) {
+          if (!friendUid || friendUid === user.uid || currentParticipants.includes(friendUid)) continue;
+          if (!buddies.some((b) => b.contactUid === friendUid)) continue;
+          try {
+            const nextParticipants = [...currentParticipants, friendUid];
+            await updateDoc(doc(db, 'conversations', created.id), {
+              participantIds: nextParticipants,
+            });
+            currentParticipants.push(friendUid);
+            addedCount += 1;
+            if (roomCek) {
+              const keySnap = await getDoc(doc(db, 'userKeys', friendUid));
+              if (keySnap.exists()) {
+                await writeKeyBoxForRecipient(
+                  created.id,
+                  roomCek,
+                  user.uid,
+                  friendUid,
+                  keySnap.data() as UserKeyBundle
+                );
+              }
+            }
+          } catch {
+            // Skip any friend that cannot be added (e.g., removed/blocked)
+          }
+        }
+
         playActionSound('buddyAction', soundSettingsRef.current);
-        showToast(`Created encrypted room "${name}"`);
+        showToast(
+          addedCount > 0
+            ? `Created private room "${name}" with ${addedCount} friend${addedCount === 1 ? '' : 's'}!`
+            : `Created private room "${name}" — you are the Admin.`
+        );
         openConversation(created.id);
       } catch (err) {
         handleFirestoreError(err, OperationType.CREATE, 'conversations');
       }
     },
-    [user, openConversation, deviceIdentity, writeKeyBoxForRecipient, showToast]
+    [user, buddies, openConversation, deviceIdentity, writeKeyBoxForRecipient, showToast]
+  );
+
+  const handleAddFriendToRoom = useCallback(
+    async (roomId: string, friendUid: string) => {
+      if (!user) return;
+      const room = allConversationsMap.get(roomId);
+      if (!room || room.type !== 'room') return;
+      if (room.participantIds.includes(friendUid)) return;
+      if (!buddies.some((b) => b.contactUid === friendUid)) {
+        throw new Error('You can only add friends from your Friends List to a chatroom.');
+      }
+      const nextParticipants = [...room.participantIds, friendUid];
+      await updateDoc(doc(db, 'conversations', roomId), {
+        participantIds: nextParticipants,
+      });
+      const roomCek = cekCacheRef.current.get(roomId);
+      if (roomCek) {
+        try {
+          const keySnap = await getDoc(doc(db, 'userKeys', friendUid));
+          if (keySnap.exists()) {
+            await writeKeyBoxForRecipient(
+              roomId,
+              roomCek,
+              user.uid,
+              friendUid,
+              keySnap.data() as UserKeyBundle
+            );
+          }
+        } catch {
+          // Friend can also request key upon opening room
+        }
+      }
+      playActionSound('buddyAction', soundSettingsRef.current);
+    },
+    [user, allConversationsMap, buddies, writeKeyBoxForRecipient]
+  );
+
+  const handleRemoveRoomMember = useCallback(
+    async (roomId: string, targetUid: string) => {
+      if (!user) return;
+      const room = allConversationsMap.get(roomId);
+      if (!room || room.type !== 'room') return;
+      if (targetUid === room.ownerId) {
+        throw new Error('The Room Admin cannot be removed.');
+      }
+      const nextParticipants = room.participantIds.filter((id) => id !== targetUid);
+      const currentMods = Array.isArray(room.moderatorUids) ? room.moderatorUids : [];
+      const nextMods = currentMods.filter((id) => id !== targetUid);
+      const payload: Record<string, unknown> = { participantIds: nextParticipants };
+      if (nextMods.length !== currentMods.length) {
+        payload.moderatorUids = nextMods;
+      }
+      await updateDoc(doc(db, 'conversations', roomId), payload);
+      playActionSound('buddyAction', soundSettingsRef.current);
+    },
+    [user, allConversationsMap]
+  );
+
+  const handleLeaveRoom = useCallback(
+    async (roomId: string) => {
+      if (!user) return;
+      const room = allConversationsMap.get(roomId);
+      if (!room || room.type !== 'room') return;
+      if (room.ownerId === user.uid) {
+        showToast('As Room Admin, delete the room instead of leaving.');
+        return;
+      }
+      const nextParticipants = room.participantIds.filter((id) => id !== user.uid);
+      const currentMods = Array.isArray(room.moderatorUids) ? room.moderatorUids : [];
+      const nextMods = currentMods.filter((id) => id !== user.uid);
+      const payload: Record<string, unknown> = { participantIds: nextParticipants };
+      if (nextMods.length !== currentMods.length) {
+        payload.moderatorUids = nextMods;
+      }
+      await updateDoc(doc(db, 'conversations', roomId), payload);
+      closeTab(roomId);
+      setMobileShowingChat(false);
+      showToast(`Left "${room.name}"`);
+    },
+    [user, allConversationsMap, closeTab, showToast]
+  );
+
+  const handleToggleRoomModerator = useCallback(
+    async (roomId: string, targetUid: string, makeMod: boolean) => {
+      if (!user) return;
+      const room = allConversationsMap.get(roomId);
+      if (!room || room.type !== 'room' || !isRoomAdmin(room, user.uid)) {
+        throw new Error('Only the Room Admin can assign or remove moderators.');
+      }
+      if (targetUid === room.ownerId || !room.participantIds.includes(targetUid)) return;
+      const currentMods = Array.isArray(room.moderatorUids) ? room.moderatorUids : [];
+      const nextMods = makeMod
+        ? Array.from(new Set([...currentMods, targetUid])).slice(0, 10)
+        : currentMods.filter((id) => id !== targetUid);
+      await updateDoc(doc(db, 'conversations', roomId), { moderatorUids: nextMods });
+      playActionSound('buddyAction', soundSettingsRef.current);
+    },
+    [user, allConversationsMap]
+  );
+
+  const handleSaveRoomDetailsAndAutoMod = useCallback(
+    async (
+      roomId: string,
+      updates: { name?: string; topic?: string; autoMod?: AutoModConfig }
+    ) => {
+      if (!user) return;
+      const room = allConversationsMap.get(roomId);
+      if (!room || room.type !== 'room') return;
+      const payload: Record<string, unknown> = {};
+      if (typeof updates.name === 'string' && isRoomAdmin(room, user.uid)) {
+        payload.name = Array.from(updates.name.trim()).slice(0, 80).join('');
+      }
+      if (typeof updates.topic === 'string') {
+        payload.topic = Array.from(updates.topic.trim()).slice(0, 160).join('');
+      }
+      if (updates.autoMod) {
+        payload.autoMod = normalizeAutoModConfig(updates.autoMod);
+      }
+      if (Object.keys(payload).length === 0) return;
+      await updateDoc(doc(db, 'conversations', roomId), payload);
+      playActionSound('buddyAction', soundSettingsRef.current);
+    },
+    [user, allConversationsMap]
   );
 
   const handleDeleteRoom = useCallback(
     async (conversationId: string) => {
       if (!user) return;
+      const room = allConversationsMap.get(conversationId);
+      if (room && !isRoomAdmin(room, user.uid)) {
+        showToast('Only the Room Admin can delete this chatroom.');
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'conversations', conversationId));
         closeTab(conversationId);
+        setShowRoomSettings(false);
         setMobileShowingChat(false);
-        showToast('Chat room deleted');
+        showToast('Chatroom deleted');
       } catch (err) {
         handleFirestoreError(err, OperationType.DELETE, `conversations/${conversationId}`);
       }
     },
-    [user, closeTab, showToast]
+    [user, allConversationsMap, closeTab, showToast]
   );
 
   const handleRemoveBuddy = useCallback(
@@ -3080,6 +3236,35 @@ export function App() {
       const cleanText = Array.from(text.trim()).slice(0, 1500).join('');
       if (!cleanText) return;
 
+      // On-device context & content Auto-Moderation check before encryption (zero server logging)
+      const activeConvObj = allConversationsMap.get(activeConversationId);
+      const effectiveMod = mergeAutoModConfigs(
+        activeConvObj?.type === 'room' ? activeConvObj.autoMod : null,
+        personalAutoMod
+      );
+      if (effectiveMod.enabled && effectiveMod.action === 'block') {
+        const recentCtx = decryptedMessages
+          .filter((m) => m.kind === 'text' && m.decryptionState === 'decrypted')
+          .slice(-12)
+          .map((m) => ({
+            id: m.id,
+            senderId: m.senderId,
+            text: m.displayText,
+            timestampMs: m.createdAt ? m.createdAt.toMillis() : Date.now(),
+          }));
+        const modCheck = evaluateMessageModeration(
+          cleanText,
+          user.uid,
+          Date.now(),
+          recentCtx,
+          effectiveMod
+        );
+        if (modCheck.flagged) {
+          showToast(`Blocked by Auto-Moderation: ${modCheck.reasons.join(' • ')}`);
+          return;
+        }
+      }
+
       const encryptedPayload = await encryptMessagePayload(
         cek,
         cleanText,
@@ -3137,7 +3322,16 @@ export function App() {
         handleFirestoreError(err, OperationType.CREATE, msgPath);
       }
     },
-    [user, activeConversationId, myProfile, allConversationsMap, clearTypingIndicator, showToast]
+    [
+      user,
+      activeConversationId,
+      myProfile,
+      allConversationsMap,
+      personalAutoMod,
+      decryptedMessages,
+      clearTypingIndicator,
+      showToast,
+    ]
   );
 
   const handleSendP2pMedia = useCallback(
@@ -3409,6 +3603,10 @@ export function App() {
         setReviewingSenderLiveFp(null);
         return true;
       }
+      if (showRoomSettings) {
+        setShowRoomSettings(false);
+        return true;
+      }
       if (showCreateRoom) {
         setShowCreateRoom(false);
         return true;
@@ -3455,6 +3653,7 @@ export function App() {
   }, [
     settingsModalTab,
     reviewingRequest,
+    showRoomSettings,
     showCreateRoom,
     showSendFriendRequest,
     showStartDm,
@@ -3531,6 +3730,7 @@ export function App() {
         authNotice={authNotice}
         onSignIn={handleSignInClick}
         onSubmitInviteCode={handleSubmitManualInviteCode}
+        onAcceptConsent={handleAcceptConsent}
         onSignOut={handleSignOut}
       />
     );
@@ -3850,6 +4050,7 @@ export function App() {
               outgoingRequests={outgoingRequests}
               muteScopesMap={muteScopesMap}
               blockedUids={blockedUids}
+              personalAutoMod={personalAutoMod}
               openTabs={openTabs}
               activeConversation={activeConversation}
               messages={decryptedMessages}
@@ -3879,9 +4080,11 @@ export function App() {
               onSendBuzz={handleSendBuzz}
               onDeleteMessage={handleDeleteMessage}
               onDeleteRoom={handleDeleteRoom}
+              onOpenRoomSettings={() => setShowRoomSettings(true)}
               onTypingActivity={handleTypingActivity}
               onOpenFirstRoom={() => {
                 if (rooms[0]) openConversation(rooms[0].id);
+                else setShowCreateRoom(true);
               }}
               onOpenCreateRoom={() => setShowCreateRoom(true)}
               onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
@@ -3945,6 +4148,7 @@ export function App() {
           deviceIdentity={deviceIdentity}
           mutes={mutes}
           blocks={blocks}
+          personalAutoMod={personalAutoMod}
           partnerSecurity={activePartnerSecurity}
           latestRelease={latestRelease}
           webUpdateAvailable={Boolean(availableUpdateVersion)}
@@ -3952,6 +4156,7 @@ export function App() {
           onCheckAppUpdates={handleCheckAppUpdates}
           onInstallAppUpdate={handleInstallAndroidUpdate}
           onApplyWebUpdate={() => void applyAppUpdate(availableUpdateVersion)}
+          onUpdatePersonalAutoMod={updatePersonalAutoMod}
           onUpdateSoundSettings={updateSoundSettings}
           onUpdateNotificationSettings={updateNotificationSettings}
           onEnablePushNotifications={handleEnablePushNotifications}
@@ -3990,8 +4195,72 @@ export function App() {
 
       {showCreateRoom && (
         <CreateRoomModal
+          friends={buddies
+            .filter((b) => !blockedUids.has(b.contactUid))
+            .map((b) => {
+              const p = profilesMap.get(b.contactUid);
+              const disp = resolveFriendDisplay(b, p);
+              return {
+                uid: b.contactUid,
+                name: disp.primaryName,
+                screenName: disp.screenName,
+                photoURL: p?.photoURL || '',
+              };
+            })}
           onClose={() => setShowCreateRoom(false)}
           onCreate={handleCreateRoom}
+        />
+      )}
+
+      {showRoomSettings && activeConversation && activeConversation.type === 'room' && (
+        <RoomSettingsModal
+          room={activeConversation}
+          myUid={user.uid}
+          members={activeConversation.participantIds.map((pid) => {
+            const isMe = pid === user.uid;
+            const buddyEntry = buddies.find((b) => b.contactUid === pid);
+            const prof = isMe ? myProfile : profilesMap.get(pid);
+            const disp = isMe
+              ? {
+                  primaryName: myProfile?.displayName || user.displayName || 'You',
+                  screenName: myProfile?.handle ? `@${myProfile.handle}` : '',
+                }
+              : resolveFriendDisplay(buddyEntry, prof, 'Room Member');
+            return {
+              uid: pid,
+              name: disp.primaryName,
+              screenName: disp.screenName,
+              isMe,
+              isFriend: isMe || Boolean(buddyEntry),
+              isAdmin: activeConversation.ownerId === pid,
+              isMod:
+                Array.isArray(activeConversation.moderatorUids) &&
+                activeConversation.moderatorUids.includes(pid),
+            };
+          })}
+          invitableFriends={buddies
+            .filter(
+              (b) =>
+                !blockedUids.has(b.contactUid) &&
+                !activeConversation.participantIds.includes(b.contactUid)
+            )
+            .map((b) => {
+              const p = profilesMap.get(b.contactUid);
+              const disp = resolveFriendDisplay(b, p);
+              return {
+                uid: b.contactUid,
+                name: disp.primaryName,
+                screenName: disp.screenName,
+                photoURL: p?.photoURL || '',
+              };
+            })}
+          onAddFriend={handleAddFriendToRoom}
+          onRemoveMember={handleRemoveRoomMember}
+          onLeaveRoom={handleLeaveRoom}
+          onToggleModerator={handleToggleRoomModerator}
+          onSaveDetailsAndAutoMod={handleSaveRoomDetailsAndAutoMod}
+          onDeleteRoom={handleDeleteRoom}
+          onClose={() => setShowRoomSettings(false)}
         />
       )}
 

@@ -17,23 +17,45 @@ import type { Invitation, InviteChannel, UserProfile } from '../types';
 const ROOM_ICONS = ['💬', '🎮', '🎵', '☕', '🐳', '🌟', '📼', '📣', '⚡', '🎉'];
 const BUDDY_GROUPS = ['Friends', 'Family', 'Work', 'Gaming'];
 
-interface CreateRoomModalProps {
-  onClose: () => void;
-  onCreate: (name: string, topic: string, icon: string) => Promise<void>;
+export interface FriendPickerItem {
+  uid: string;
+  name: string;
+  screenName: string;
+  photoURL: string;
 }
 
-export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
+interface CreateRoomModalProps {
+  friends: FriendPickerItem[];
+  onClose: () => void;
+  onCreate: (
+    name: string,
+    topic: string,
+    icon: string,
+    selectedFriendUids: string[],
+    enableAutoMod: boolean
+  ) => Promise<void>;
+}
+
+export function CreateRoomModal({ friends, onClose, onCreate }: CreateRoomModalProps) {
   const [name, setName] = useState('');
   const [topic, setTopic] = useState('');
   const [icon, setIcon] = useState('💬');
+  const [selectedUids, setSelectedUids] = useState<string[]>([]);
+  const [enableAutoMod, setEnableAutoMod] = useState(true);
   const [busy, setBusy] = useState(false);
+
+  const toggleFriend = (uid: string) => {
+    setSelectedUids((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]
+    );
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || busy) return;
     setBusy(true);
     try {
-      await onCreate(name.trim(), topic.trim(), icon);
+      await onCreate(name.trim(), topic.trim(), icon, selectedUids, enableAutoMod);
       onClose();
     } finally {
       setBusy(false);
@@ -41,13 +63,17 @@ export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Create Chat Room">
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Create Private Chat Room">
       <div className="modal-card">
         <div className="modal-header">
-          <h3 className="modal-title">Create Chat Room</h3>
+          <h3 className="modal-title">Create Private Chatroom</h3>
           <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
+        </div>
+        <div className="settings-row-sub" style={{ marginBottom: 12, lineHeight: 1.45 }}>
+          Chatrooms are <strong>private between friends</strong> (never public). You are the{' '}
+          <strong>Admin</strong> — only you can delete this room or assign moderators.
         </div>
         <form onSubmit={handleSubmit}>
           <div className="field-group">
@@ -59,14 +85,14 @@ export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
               className="field-input"
               maxLength={80}
               required
-              placeholder="e.g. Late Night Arcade"
+              placeholder="e.g. Weekend Crew"
               value={name}
               onChange={(e) => setName(e.target.value)}
             />
           </div>
           <div className="field-group">
             <label className="field-label" htmlFor="room-topic-input">
-              Room Topic
+              Room Topic (Optional)
             </label>
             <input
               id="room-topic-input"
@@ -92,12 +118,55 @@ export function CreateRoomModal({ onClose, onCreate }: CreateRoomModalProps) {
               ))}
             </div>
           </div>
+
+          <div className="field-group">
+            <span className="field-label">
+              Invite Friends ({selectedUids.length} selected)
+            </span>
+            {friends.length === 0 ? (
+              <div className="settings-row-sub">
+                You don&apos;t have any accepted friends yet. You can create the room now and add
+                friends once they accept your invite.
+              </div>
+            ) : (
+              <div className="friend-picker-list">
+                {friends.map((f) => {
+                  const checked = selectedUids.includes(f.uid);
+                  return (
+                    <label key={f.uid} className={`friend-picker-row ${checked ? 'selected' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleFriend(f.uid)}
+                      />
+                      <span className="friend-picker-name">{f.name}</span>
+                      {f.screenName && (
+                        <span className="friend-picker-handle">{f.screenName}</span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <label className="automod-check-row" style={{ marginBottom: 14 }}>
+            <input
+              type="checkbox"
+              checked={enableAutoMod}
+              onChange={(e) => setEnableAutoMod(e.target.checked)}
+            />
+            <span>
+              Enable on-device <strong>Auto-Moderation</strong> (context &amp; content protection)
+            </span>
+          </label>
+
           <div className="modal-actions">
             <button type="button" className="ghost-btn" onClick={onClose}>
               Cancel
             </button>
             <button type="submit" className="primary-btn" disabled={!name.trim() || busy}>
-              {busy ? 'Creating...' : 'Create Room'}
+              {busy ? 'Creating...' : 'Create Private Room'}
             </button>
           </div>
         </form>

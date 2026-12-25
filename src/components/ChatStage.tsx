@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   Ban,
   BellOff,
   BellRing,
+  Crown,
   Download,
+  Eye,
   ImagePlus,
   Lock,
   MessageSquare,
@@ -15,11 +17,13 @@ import {
   Radio,
   RefreshCw,
   Send,
+  Shield,
   ShieldAlert,
   ShieldCheck,
   Smile,
   Trash2,
   UserPlus,
+  Users,
   Video,
   X,
 } from 'lucide-react';
@@ -27,12 +31,21 @@ import { CLASSIC_EMOTICONS, parseEmoticons } from '../emoticons';
 import { formatBytes, optimizeMediaFile, type ImageOptimizeQuality } from '../media';
 import type { P2pConnectionStatus } from '../p2pMedia';
 import {
+  evaluateMessageModeration,
+  mergeAutoModConfigs,
+  type ModerationContextEntry,
+} from '../moderation/autoMod';
+import {
   STATUS_META,
+  canModerateRoom,
   formatShortTime,
   isAwayStatus,
   isMutedForChat,
   isProfileOnline,
+  isRoomAdmin,
+  isRoomModerator,
   resolveFriendDisplay,
+  type AutoModConfig,
   type BuddyEntry,
   type Conversation,
   type DecryptedChatMessage,
@@ -53,6 +66,7 @@ interface ChatStageProps {
   outgoingRequests: FriendRequest[];
   muteScopesMap: Map<string, MuteScope>;
   blockedUids: Set<string>;
+  personalAutoMod: AutoModConfig;
   openTabs: Conversation[];
   activeConversation: Conversation | null;
   messages: DecryptedChatMessage[];
@@ -74,6 +88,7 @@ interface ChatStageProps {
   onSendBuzz: () => Promise<void>;
   onDeleteMessage: (messageId: string) => Promise<void>;
   onDeleteRoom: (conversationId: string) => Promise<void>;
+  onOpenRoomSettings: () => void;
   onTypingActivity: () => void;
   onOpenFirstRoom: () => void;
   onOpenCreateRoom: () => void;
@@ -98,6 +113,7 @@ export function ChatStage({
   outgoingRequests,
   muteScopesMap,
   blockedUids,
+  personalAutoMod,
   openTabs,
   activeConversation,
   messages,
@@ -119,6 +135,7 @@ export function ChatStage({
   onSendBuzz,
   onDeleteMessage,
   onDeleteRoom,
+  onOpenRoomSettings,
   onTypingActivity,
   onOpenFirstRoom,
   onOpenCreateRoom,
@@ -157,6 +174,27 @@ export function ChatStage({
   const [optimizingMedia, setOptimizingMedia] = useState(false);
   const [mediaError, setMediaError] = useState('');
   const [lightboxMedia, setLightboxMedia] = useState<MediaPayload | null>(null);
+  const [revealedModMsgIds, setRevealedModMsgIds] = useState<Set<string>>(() => new Set());
+
+  const effectiveAutoMod = useMemo(
+    () =>
+      mergeAutoModConfigs(
+        activeConversation?.type === 'room' ? activeConversation.autoMod : null,
+        personalAutoMod
+      ),
+    [activeConversation?.type, activeConversation?.autoMod, personalAutoMod]
+  );
+
+  const modContextEntries = useMemo<ModerationContextEntry[]>(() => {
+    return messages
+      .filter((m) => m.kind === 'text' && m.decryptionState === 'decrypted')
+      .map((m) => ({
+        id: m.id,
+        senderId: m.senderId,
+        text: m.displayText,
+        timestampMs: m.createdAt ? m.createdAt.toMillis() : Date.now(),
+      }));
+  }, [messages]);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -461,8 +499,9 @@ export function ChatStage({
 
   const meta = getConversationMeta(activeConversation);
   const isDm = activeConversation.type === 'dm';
-  const canDeleteRoom =
-    activeConversation.type === 'room' && activeConversation.ownerId === myProfile?.uid;
+  const canDeleteRoom = isRoomAdmin(activeConversation, myProfile?.uid);
+  const amRoomMod = isRoomModerator(activeConversation, myProfile?.uid);
+  const canModRoom = canModerateRoom(activeConversation, myProfile?.uid);
   const dmMuteScope = meta.partnerUid ? muteScopesMap.get(meta.partnerUid) || null : null;
   const partnerIsAway = Boolean(
     isDm && meta.partner && isProfileOnline(meta.partner) && isAwayStatus(meta.partner.status)
@@ -571,6 +610,16 @@ export function ChatStage({
           <div className="chat-header-info">
             <div className="chat-header-title-row">
               <h2 className="chat-header-title">{meta.title}</h2>
+              {!isDm && canDeleteRoom && (
+                <span className="role-pill role-admin" title="You are the Room Admin">
+                  <Crown size={10} /> Admin
+                </span>
+              )}
+              {!isDm && amRoomMod && (
+                <span className="role-pill role-mod" title="You are a Room Moderator">
+                  <Shield size={10} /> Mod
+                </span>
+              )}
               <button
                 type="button"
                 className={`chat-lock-dot ${hasEncryptionKey ? 'secure' : 'syncing'}`}
@@ -595,12 +644,30 @@ export function ChatStage({
                 ? '📹 In video call'
                 : partnerWebcamActive
                   ? '📹 Video call live'
-                  : meta.subtitle}
+                  : !isDm
+                    ? `${activeConversation.participantIds.length} friends · Private${
+                        effectiveAutoMod.enabled ? ' · Auto-Mod On' : ''
+                      }`
+                    : meta.subtitle}
             </div>
           </div>
         </div>
 
         <div className="chat-header-actions">
+          {!isDm && (
+            <button
+              type="button"
+              className="header-icon-btn"
+              onClick={onOpenRoomSettings}
+              title="Room Members, Roles & Auto-Moderation"
+              aria-label="Room Settings & Moderation"
+              id="room-manage-btn"
+            >
+              <Users size={16} />
+              {!isMobileLayout && <span>{canModRoom ? 'Manage' : 'Members'}</span>}
+            </button>
+          )}
+
           {isDm && meta.partnerUid && (
             <button
               type="button"
@@ -996,112 +1063,227 @@ export function ChatStage({
                     </div>
                   )}
 
-                  {/* Direct Private Media Bubble */}
-                  {msg.kind === 'p2p_media' && msg.p2pMediaMeta ? (
-                    <div className="p2p-media-bubble">
-                      {msg.mediaPayload ? (
-                        msg.mediaPayload.mediaType === 'image' ? (
-                          <button
-                            type="button"
-                            className="p2p-photo-thumb-btn"
-                            onClick={() => setLightboxMedia(msg.mediaPayload!)}
-                            title="Tap to view full photo"
-                          >
-                            <img
-                              src={msg.mediaPayload.dataUrl}
-                              alt={msg.mediaPayload.caption || 'Private photo'}
-                              className="p2p-photo-thumb"
-                              onLoad={() => {
-                                if (isNearBottomRef.current) scrollToBottom('auto');
-                              }}
-                            />
-                          </button>
-                        ) : (
-                          <div className="p2p-audio-box">
-                            <audio
-                              controls
-                              src={msg.mediaPayload.dataUrl}
-                              style={{ width: '100%', height: 34 }}
-                            />
-                            {msg.mediaPayload.fileName && (
-                              <div className="p2p-media-stats">{msg.mediaPayload.fileName}</div>
-                            )}
+                  {/* Friends-Only Message Readability Gate + On-Device Context & Content Auto-Moderation */}
+                  {(() => {
+                    // Users must be friends before messages can be read between each other
+                    if (!isMine && !isSenderFriend) {
+                      const incomingFromSender = incomingRequests.find(
+                        (r) => r.fromUid === msg.senderId
+                      );
+                      const outgoingToSender = outgoingRequests.find(
+                        (r) => r.toUid === msg.senderId
+                      );
+                      return (
+                        <div className="friends-locked-msg-card">
+                          <div className="friends-locked-msg-head">
+                            <Lock size={13} />
+                            <span>
+                              Friends-only message — You and <strong>{senderDisplay}</strong> must
+                              be friends before messages can be read between each other.
+                            </span>
                           </div>
-                        )
-                      ) : (
-                        <div className="p2p-media-pending-card">
-                          <div style={{ fontSize: '0.8rem', fontWeight: 700 }}>
-                            {msg.p2pMediaMeta.mediaType === 'image'
-                              ? '📷 Direct Photo'
-                              : '🎵 Direct Audio'}{' '}
-                            ({formatBytes(msg.p2pMediaMeta.optimizedBytes)})
-                          </div>
-                          <div className="p2p-media-stats">
-                            Sent directly between devices (never saved on a server).
-                          </div>
-                          {isDm && (
+                          {incomingFromSender ? (
                             <button
                               type="button"
                               className="ghost-btn"
-                              style={{ marginTop: 6, padding: '5px 10px', fontSize: '0.74rem' }}
-                              onClick={() => onRequestP2pMedia(msg.p2pMediaMeta!.mediaId)}
+                              style={{ padding: '4px 10px', fontSize: '0.73rem', marginTop: 6 }}
+                              onClick={() => onReviewFriendRequest(incomingFromSender)}
                             >
-                              <RefreshCw size={12} /> Load{' '}
-                              {msg.p2pMediaMeta.mediaType === 'image' ? 'Photo' : 'Audio'}
+                              <ShieldCheck size={12} /> Confirm Friend Request
+                            </button>
+                          ) : outgoingToSender ? (
+                            <span className="dm-pending-friend-pill" style={{ marginTop: 6, display: 'inline-block' }}>
+                              Friend Request Sent
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              style={{ padding: '4px 10px', fontSize: '0.73rem', marginTop: 6 }}
+                              onClick={() => void onSendFriendRequestByUid(msg.senderId, senderDisplay)}
+                            >
+                              <UserPlus size={12} /> Add Friend to Read
                             </button>
                           )}
                         </div>
-                      )}
+                      );
+                    }
 
-                      {msg.p2pMediaMeta.caption && (
-                        <div className="message-body" style={{ marginTop: 6 }}>
-                          {parseEmoticons(msg.p2pMediaMeta.caption).map((seg, idx) =>
-                            seg.type === 'emoticon' ? (
-                              <span key={idx} className="emoticon-token" title={seg.label}>
-                                {seg.value}
-                              </span>
-                            ) : (
-                              <span key={idx}>{seg.value}</span>
-                            )
-                          )}
+                    const modResult =
+                      msg.kind === 'text' && msg.decryptionState === 'decrypted'
+                        ? evaluateMessageModeration(
+                            msg.displayText,
+                            msg.senderId,
+                            msg.createdAt ? msg.createdAt.toMillis() : Date.now(),
+                            modContextEntries,
+                            effectiveAutoMod,
+                            msg.id
+                          )
+                        : { flagged: false, action: null, reasons: [], categories: [] };
+
+                    const isHiddenByAutoMod =
+                      modResult.flagged &&
+                      (modResult.action === 'hide' || modResult.action === 'block') &&
+                      !revealedModMsgIds.has(msg.id);
+
+                    if (isHiddenByAutoMod) {
+                      return (
+                        <div className="automod-shield-card" role="status">
+                          <div className="automod-shield-head">
+                            <ShieldAlert size={14} />
+                            <span>Hidden by Auto-Moderation</span>
+                          </div>
+                          <div className="automod-shield-reason">
+                            {modResult.reasons.join(' • ')}
+                          </div>
+                          <div className="automod-shield-actions">
+                            <button
+                              type="button"
+                              className="ghost-btn"
+                              style={{ padding: '4px 9px', fontSize: '0.73rem' }}
+                              onClick={() =>
+                                setRevealedModMsgIds((prev) => {
+                                  const next = new Set(prev);
+                                  next.add(msg.id);
+                                  return next;
+                                })
+                              }
+                            >
+                              <Eye size={12} /> Show anyway
+                            </button>
+                            {(isMine || (!isDm && canModRoom)) && (
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                style={{ padding: '4px 9px', fontSize: '0.73rem', color: 'var(--buzz)' }}
+                                onClick={() => onDeleteMessage(msg.id)}
+                              >
+                                <Trash2 size={12} /> Remove
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      )}
+                      );
+                    }
 
-                      <div className="p2p-media-stats">
-                        Direct · {formatBytes(msg.p2pMediaMeta.optimizedBytes)}
-                        {msg.p2pMediaMeta.originalBytes > msg.p2pMediaMeta.optimizedBytes
-                          ? ` (${Math.round(
-                              (1 -
-                                msg.p2pMediaMeta.optimizedBytes /
-                                  msg.p2pMediaMeta.originalBytes) *
-                                100
-                            )}% smaller)`
-                          : ''}
-                      </div>
-                    </div>
-                  ) : (
-                    <div
-                      className={`message-body ${
-                        msg.decryptionState === 'locked' ? 'locked-body' : ''
-                      }`}
-                    >
-                      {segments.map((seg, idx) =>
-                        seg.type === 'emoticon' ? (
-                          <span key={idx} className="emoticon-token" title={seg.label}>
-                            {seg.value}
-                          </span>
+                    return (
+                      <>
+                        {msg.kind === 'p2p_media' && msg.p2pMediaMeta ? (
+                          <div className="p2p-media-bubble">
+                            {msg.mediaPayload ? (
+                              msg.mediaPayload.mediaType === 'image' ? (
+                                <button
+                                  type="button"
+                                  className="p2p-photo-thumb-btn"
+                                  onClick={() => setLightboxMedia(msg.mediaPayload!)}
+                                  title="Tap to view full photo"
+                                >
+                                  <img
+                                    src={msg.mediaPayload.dataUrl}
+                                    alt={msg.mediaPayload.caption || 'Private photo'}
+                                    className="p2p-photo-thumb"
+                                    onLoad={() => {
+                                      if (isNearBottomRef.current) scrollToBottom('auto');
+                                    }}
+                                  />
+                                </button>
+                              ) : (
+                                <div className="p2p-audio-box">
+                                  <audio
+                                    controls
+                                    src={msg.mediaPayload.dataUrl}
+                                    style={{ width: '100%', height: 34 }}
+                                  />
+                                  {msg.mediaPayload.fileName && (
+                                    <div className="p2p-media-stats">
+                                      {msg.mediaPayload.fileName}
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            ) : (
+                              <div className="p2p-media-pending-card">
+                                <div style={{ fontSize: '0.8rem', fontWeight: 700 }}>
+                                  {msg.p2pMediaMeta.mediaType === 'image'
+                                    ? '📷 Direct Photo'
+                                    : '🎵 Direct Audio'}{' '}
+                                  ({formatBytes(msg.p2pMediaMeta.optimizedBytes)})
+                                </div>
+                                <div className="p2p-media-stats">
+                                  Sent directly between devices (never saved on a server).
+                                </div>
+                                {isDm && (
+                                  <button
+                                    type="button"
+                                    className="ghost-btn"
+                                    style={{ marginTop: 6, padding: '5px 10px', fontSize: '0.74rem' }}
+                                    onClick={() => onRequestP2pMedia(msg.p2pMediaMeta!.mediaId)}
+                                  >
+                                    <RefreshCw size={12} /> Load{' '}
+                                    {msg.p2pMediaMeta.mediaType === 'image' ? 'Photo' : 'Audio'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {msg.p2pMediaMeta.caption && (
+                              <div className="message-body" style={{ marginTop: 6 }}>
+                                {parseEmoticons(msg.p2pMediaMeta.caption).map((seg, idx) =>
+                                  seg.type === 'emoticon' ? (
+                                    <span key={idx} className="emoticon-token" title={seg.label}>
+                                      {seg.value}
+                                    </span>
+                                  ) : (
+                                    <span key={idx}>{seg.value}</span>
+                                  )
+                                )}
+                              </div>
+                            )}
+
+                            <div className="p2p-media-stats">
+                              Direct · {formatBytes(msg.p2pMediaMeta.optimizedBytes)}
+                              {msg.p2pMediaMeta.originalBytes > msg.p2pMediaMeta.optimizedBytes
+                                ? ` (${Math.round(
+                                    (1 -
+                                      msg.p2pMediaMeta.optimizedBytes /
+                                        msg.p2pMediaMeta.originalBytes) *
+                                      100
+                                  )}% smaller)`
+                                : ''}
+                            </div>
+                          </div>
                         ) : (
-                          <span key={idx}>{seg.value}</span>
-                        )
-                      )}
-                    </div>
-                  )}
+                          <div
+                            className={`message-body ${
+                              msg.decryptionState === 'locked' ? 'locked-body' : ''
+                            }`}
+                          >
+                            {segments.map((seg, idx) =>
+                              seg.type === 'emoticon' ? (
+                                <span key={idx} className="emoticon-token" title={seg.label}>
+                                  {seg.value}
+                                </span>
+                              ) : (
+                                <span key={idx}>{seg.value}</span>
+                              )
+                            )}
+                          </div>
+                        )}
+                        {modResult.flagged && (
+                          <div className="automod-warn-pill">
+                            <ShieldAlert size={11} />
+                            <span>Auto-Mod note: {modResult.reasons.join(' • ')}</span>
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
-                {isMine && (
+                {(isMine || (!isDm && canModRoom)) && (
                   <button
                     type="button"
                     className="msg-delete-btn"
-                    title="Delete message"
+                    title={isMine ? 'Delete message' : 'Remove message (Moderator)'}
                     onClick={() => onDeleteMessage(msg.id)}
                   >
                     <Trash2 size={13} />
