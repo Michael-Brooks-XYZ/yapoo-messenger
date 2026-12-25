@@ -144,7 +144,7 @@ export function PwaInstallPrompt({
           </div>
           <div className="pwa-benefit-item">
             <ShieldCheck size={15} color="var(--secure)" />
-            <span>Dedicated on-device post-quantum E2EE keys</span>
+            <span>Private keys saved safely on your device</span>
           </div>
         </div>
 

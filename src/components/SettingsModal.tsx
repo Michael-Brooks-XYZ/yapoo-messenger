@@ -181,11 +181,11 @@ export function SettingsModal({
     try {
       const text = await file.text();
       await onImportKeyBackup(text);
-      setSecurityMsg({ type: 'ok', text: 'Post-quantum device keypair restored and synced!' });
+      setSecurityMsg({ type: 'ok', text: 'Your private key backup was restored!' });
     } catch (err) {
       setSecurityMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Failed to import key backup.',
+        text: err instanceof Error ? err.message : 'Failed to restore key backup.',
       });
     } finally {
       if (keyFileInputRef.current) keyFileInputRef.current.value = '';
@@ -199,12 +199,12 @@ export function SettingsModal({
       await onRotateKeys();
       setSecurityMsg({
         type: 'ok',
-        text: 'Generated a fresh ML-KEM-768 + ECDH P-256 identity keypair for this device.',
+        text: 'Created a fresh Safety Code and private key for this device.',
       });
     } catch (err) {
       setSecurityMsg({
         type: 'err',
-        text: err instanceof Error ? err.message : 'Key rotation failed.',
+        text: err instanceof Error ? err.message : 'Could not create a new code.',
       });
     } finally {
       setRotating(false);
@@ -223,7 +223,7 @@ export function SettingsModal({
     >
       <div className="modal-card settings-modal-card">
         <div className="modal-header">
-          <h3 className="modal-title">Messenger Settings</h3>
+          <h3 className="modal-title">Settings</h3>
           <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close settings">
             <X size={16} />
           </button>
@@ -249,7 +249,7 @@ export function SettingsModal({
             onClick={() => setTab('notifications')}
             id="settings-tab-notifications"
           >
-            <Bell size={14} /> Push
+            <Bell size={14} /> Alerts
           </button>
           <button
             type="button"
@@ -269,7 +269,7 @@ export function SettingsModal({
             onClick={() => setTab('security')}
             id="settings-tab-security"
           >
-            <ShieldCheck size={14} /> PQ E2EE
+            <ShieldCheck size={14} /> Security
           </button>
           <button
             type="button"
@@ -551,7 +551,7 @@ export function SettingsModal({
               <div>
                 <div className="settings-row-title">Show Friend Name on Lock Screen</div>
                 <div className="settings-row-sub">
-                  Message text is always hidden (E2EE). Turn off to also hide sender names on your lock screen.
+                  Message text is always hidden on your lock screen. Turn off to hide names too.
                 </div>
               </div>
               <button
@@ -574,12 +574,12 @@ export function SettingsModal({
             <div className="settings-card-row">
               <div>
                 <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                  <Smartphone size={14} color="var(--brand)" /> Vibrate Device on BUZZ!!
+                  <Smartphone size={14} color="var(--brand)" /> Vibrate on BUZZ!!
                 </div>
                 <div className="settings-row-sub">
                   {vibrationSupported
-                    ? 'Triggers rhythmic hardware vibration when buzzed (supported on this device).'
-                    : 'Your browser/device does not expose the Vibration API; screen shake & audio still play.'}
+                    ? 'Vibrates your phone when someone buzzes you.'
+                    : 'This device does not support vibration; screen shake and sound still play.'}
                 </div>
               </div>
               <button
@@ -602,8 +602,8 @@ export function SettingsModal({
             <div className="sound-actions-list">
               <div className="sound-action-row">
                 <div className="sound-action-info">
-                  <div className="settings-row-title">Incoming Encrypted Messages</div>
-                  <div className="settings-row-sub">Push &amp; lock-screen alert when new messages arrive</div>
+                  <div className="settings-row-title">New Messages</div>
+                  <div className="settings-row-sub">Alert when a new private message arrives</div>
                 </div>
                 <button
                   type="button"
@@ -621,7 +621,7 @@ export function SettingsModal({
               <div className="sound-action-row">
                 <div className="sound-action-info">
                   <div className="settings-row-title">BUZZ!! Alerts</div>
-                  <div className="settings-row-sub">High-priority vibrating lock-screen alert when buzzed</div>
+                  <div className="settings-row-sub">High-priority vibrating alert when buzzed</div>
                 </div>
                 <button
                   type="button"
@@ -639,7 +639,7 @@ export function SettingsModal({
               <div className="sound-action-row">
                 <div className="sound-action-info">
                   <div className="settings-row-title">Friend Requests</div>
-                  <div className="settings-row-sub">Alert when someone sends you a friend request</div>
+                  <div className="settings-row-sub">Alert when a friend joins or sends a request</div>
                 </div>
                 <button
                   type="button"
@@ -663,16 +663,16 @@ export function SettingsModal({
                 onClick={onTestPushNotification}
                 id="settings-test-push-btn"
               >
-                <Bell size={14} /> Test Lock-Screen Notification
+                <Bell size={14} /> Test Alert
               </button>
               <button type="button" className="buzz-btn" onClick={onTestBuzz}>
-                <BellRing size={14} /> Test BUZZ!! + Vibrate
+                <BellRing size={14} /> Test BUZZ!!
               </button>
             </div>
 
             <p className="settings-row-sub" style={{ margin: 0, lineHeight: 1.45 }}>
-              Tip for iPhone/iPad: tap <strong>Share → Add to Home Screen</strong> to install YaPoo!
-              Messenger as a PWA so iOS enables lock-screen Web Push notifications.
+              Tip for iPhone/iPad: tap <strong>Share → Add to Home Screen</strong> so iPhone can
+              show lock-screen alerts.
             </p>
 
             <div className="modal-actions">
@@ -688,9 +688,9 @@ export function SettingsModal({
           <div className="settings-panel">
             <div className="settings-card-row">
               <div>
-                <div className="settings-row-title">Enable UI Animations &amp; Screen Shake</div>
+                <div className="settings-row-title">Animations &amp; Screen Shake</div>
                 <div className="settings-row-sub">
-                  Controls message pop-ins, emoticon bounces, status orb ripples, modal springs, and BUZZ!! screen shake.
+                  Turn on or off message pop-ins, bounces, and the BUZZ!! screen shake.
                 </div>
               </div>
               <button
@@ -702,16 +702,16 @@ export function SettingsModal({
                 id="settings-animations-toggle"
               >
                 <Sparkles size={14} />
-                <span>{animationsEnabled ? 'On' : 'Disabled'}</span>
+                <span>{animationsEnabled ? 'On' : 'Off'}</span>
               </button>
             </div>
 
             <div className="motion-preview-box">
-              <div className="settings-row-title">Animation Status</div>
+              <div className="settings-row-title">Current Mode</div>
               <p className="settings-row-sub" style={{ margin: '4px 0 12px', lineHeight: 1.5 }}>
                 {animationsEnabled
-                  ? 'Action animations are active: new messages pop in, emoticons bounce, status orbs pulse, and incoming BUZZ!! alerts shake the whole screen.'
-                  : 'Reduced motion mode is active: all screen shakes, pop-ins, and transitions are disabled for a calm static interface.'}
+                  ? 'Animations are on: messages pop in smoothly and BUZZ!! shakes the screen.'
+                  : 'Calm mode is on: screen shake and extra animations are turned off.'}
               </p>
               <button
                 type="button"
@@ -719,7 +719,7 @@ export function SettingsModal({
                 onClick={onTestBuzz}
                 id="motion-test-buzz-btn"
               >
-                <BellRing size={14} /> Preview BUZZ!! Alert
+                <BellRing size={14} /> Preview BUZZ!!
               </button>
             </div>
 
@@ -731,37 +731,38 @@ export function SettingsModal({
           </div>
         )}
 
-        {/* POST-QUANTUM E2EE SECURITY TAB */}
+        {/* PRIVATE CHAT SECURITY TAB */}
         {tab === 'security' && (
           <div className="settings-panel">
             <div className="pq-status-card">
               <div className="pq-badge-row">
                 <span className="pq-pill">
-                  <Lock size={12} /> Hybrid Post-Quantum E2EE Active
+                  <Lock size={12} /> Private Chat Protection Active
                 </span>
               </div>
               <p className="settings-row-sub" style={{ margin: '8px 0 0', lineHeight: 1.5 }}>
-                Messages are encrypted on your device before transmission using{' '}
-                <strong>ML-KEM-768</strong> (NIST FIPS 203 post-quantum key encapsulation) combined
-                with <strong>ECDH P-256</strong> and <strong>AES-256-GCM</strong>. Your private keys
-                never leave this device.
+                Your messages are locked on your device before they are sent, so only you and your
+                friend can read them — not even the server can see what you write.
               </p>
-              <div className="pq-alg-line">{PQ_ALGORITHM}</div>
+              <details style={{ marginTop: 8, fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700 }}>Technical details</summary>
+                <div className="pq-alg-line" style={{ marginTop: 6 }}>
+                  {PQ_ALGORITHM}
+                </div>
+              </details>
             </div>
 
             {deviceIdentity ? (
               <>
                 <div className="fingerprint-box">
-                  <div className="field-label">
-                    Your Device Safety Fingerprint (v{deviceIdentity.keyVersion})
-                  </div>
+                  <div className="field-label">Your Safety Code</div>
                   <div className="fingerprint-row">
                     <code className="fingerprint-code">{deviceIdentity.keyFingerprint}</code>
                     <button
                       type="button"
                       className="ghost-btn"
                       onClick={handleCopyFingerprint}
-                      title="Copy safety fingerprint"
+                      title="Copy Safety Code"
                     >
                       {copiedFp ? <Check size={13} /> : <Copy size={13} />}
                       {copiedFp ? 'Copied' : 'Copy'}
@@ -772,32 +773,32 @@ export function SettingsModal({
                 {partnerSecurity && (
                   <div className="fingerprint-box">
                     <div className="field-label">
-                      {partnerSecurity.displayName}&apos;s Safety Fingerprint{' '}
-                      {partnerSecurity.verified ? '· Verified at Friend Acceptance' : ''}
+                      {partnerSecurity.displayName}&apos;s Safety Code{' '}
+                      {partnerSecurity.verified ? '· Verified' : ''}
                     </div>
                     <div className="fingerprint-row">
                       <code className="fingerprint-code">
-                        {partnerSecurity.fingerprint || 'Waiting for friend key'}
+                        {partnerSecurity.fingerprint || 'Waiting for friend'}
                       </code>
                     </div>
                   </div>
                 )}
 
                 <div className="settings-row-sub" style={{ lineHeight: 1.45 }}>
-                  Back up your local device keypair if you want to decrypt past messages on another
-                  browser, phone, or self-hosted Docker instance.
+                  Save a backup file if you switch phones or browsers and want to keep reading your
+                  older private messages.
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                   <button type="button" className="ghost-btn" onClick={onExportKeyBackup}>
-                    <Download size={14} /> Export Key Backup
+                    <Download size={14} /> Backup Key
                   </button>
                   <button
                     type="button"
                     className="ghost-btn"
                     onClick={() => keyFileInputRef.current?.click()}
                   >
-                    <Upload size={14} /> Import Key Backup
+                    <Upload size={14} /> Restore Backup
                   </button>
                   <button
                     type="button"
@@ -805,7 +806,7 @@ export function SettingsModal({
                     disabled={rotating}
                     onClick={handleRotate}
                   >
-                    <RotateCcw size={14} /> {rotating ? 'Rotating...' : 'Rotate Keys'}
+                    <RotateCcw size={14} /> {rotating ? 'Updating...' : 'New Code'}
                   </button>
                   <input
                     ref={keyFileInputRef}

@@ -170,6 +170,66 @@ app.get('/api/config', (_req, res) => {
   res.json(firebaseConfig);
 });
 
+// Safe pre-login invite preview: returns ONLY inviter's first-facing display name and validity (never emails/UIDs)
+app.get('/api/invite/preview', async (req, res) => {
+  const code = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
+  if (!/^[A-Z0-9_-]{10,32}$/.test(code)) {
+    return res.status(400).json({ valid: false });
+  }
+  if (!adminDb) {
+    return res.json({ valid: true, inviterName: 'a friend', status: 'pending' });
+  }
+  try {
+    const snap = await adminDb.doc(`invitations/${code}`).get();
+    if (!snap.exists) {
+      return res.json({ valid: false });
+    }
+    const data = snap.data() || {};
+    return res.json({
+      valid: data.status === 'pending',
+      status: String(data.status || 'pending'),
+      inviterName: String(data.inviterName || 'a friend').slice(0, 60),
+    });
+  } catch {
+    return res.json({ valid: true, inviterName: 'a friend', status: 'pending' });
+  }
+});
+
+// Self-hosted Docker bootstrap: ONLY works if the database has 0 users so the very first owner isn't locked out
+app.post('/api/invite/bootstrap', async (req, res) => {
+  const decoded = await verifyCaller(req, res);
+  if (!decoded) return;
+  if (!adminDb) {
+    return res.status(503).json({ error: 'Bootstrap unavailable without server credentials.' });
+  }
+  try {
+    const existingProfiles = await adminDb.collection('profiles').limit(1).get();
+    if (!existingProfiles.empty) {
+      return res.status(403).json({ error: 'An invite from an existing member is required to join.' });
+    }
+    const code = `FOUNDER${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+    await adminDb.doc(`invitations/${code}`).set({
+      code,
+      inviterUid: 'system-bootstrap',
+      inviterName: 'YaPoo! Setup',
+      inviterHandle: 'yapoo_setup',
+      inviterPhotoURL: '',
+      inviterCode: '0000-0000-0000-0000',
+      channel: 'link',
+      recipientHint: 'First account setup',
+      group: 'Friends',
+      note: 'Founding account setup',
+      status: 'pending',
+      claimedByUid: '',
+      createdAt: FieldValue.serverTimestamp(),
+      claimedAt: null,
+    });
+    return res.json({ code });
+  } catch {
+    return res.status(500).json({ error: 'Unable to initialize first account.' });
+  }
+});
+
 app.get('/api/push/vapid-public-key', async (_req, res) => {
   try {
     const keys = await ensureVapidKeys();

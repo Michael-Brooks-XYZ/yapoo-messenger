@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, Ban, Check, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, Ban, Check, ShieldCheck, Sparkles, X } from 'lucide-react';
 import { computeMutualVerificationCode } from '../crypto/pqe2ee';
 import type { FriendRequest } from '../types';
 import { Avatar } from './Avatar';
@@ -10,6 +10,7 @@ interface AcceptFriendModalProps {
   request: FriendRequest;
   myFingerprint: string;
   liveSenderFingerprint: string | null;
+  isFromMyInvite?: boolean;
   onAccept: (
     request: FriendRequest,
     verifiedFingerprint: string,
@@ -25,12 +26,13 @@ export function AcceptFriendModal({
   request,
   myFingerprint,
   liveSenderFingerprint,
+  isFromMyInvite = false,
   onAccept,
   onDecline,
   onBlock,
   onClose,
 }: AcceptFriendModalProps) {
-  const [group, setGroup] = useState('Friends');
+  const [group, setGroup] = useState(request.group || 'Friends');
   const [nickname, setNickname] = useState('');
   const [confirmedCodes, setConfirmedCodes] = useState(false);
   const [mutualCode, setMutualCode] = useState<string>('...');
@@ -38,8 +40,7 @@ export function AcceptFriendModal({
 
   const effectiveTheirFp = liveSenderFingerprint || request.fromFingerprint;
   const fingerprintChanged =
-    Boolean(liveSenderFingerprint) &&
-    liveSenderFingerprint !== request.fromFingerprint;
+    Boolean(liveSenderFingerprint) && liveSenderFingerprint !== request.fromFingerprint;
 
   useEffect(() => {
     let cancelled = false;
@@ -89,18 +90,30 @@ export function AcceptFriendModal({
       className="modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="Verify Encryption Codes and Accept Friend"
+      aria-label="Confirm Safety Code and Connect"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
       <div className="modal-card settings-modal-card">
         <div className="modal-header">
-          <h3 className="modal-title">Verify E2EE Codes &amp; Accept Friend</h3>
+          <h3 className="modal-title">
+            {isFromMyInvite ? 'Finish Setting Up Private Chat' : 'Confirm Safety Code & Add Friend'}
+          </h3>
           <button type="button" className="im-tab-close" onClick={onClose} aria-label="Close">
             <X size={16} />
           </button>
         </div>
+
+        {isFromMyInvite && (
+          <div className="invite-welcome-banner" style={{ marginBottom: 12 }}>
+            <Sparkles size={15} color="var(--brand)" />
+            <div style={{ textAlign: 'left', fontSize: '0.8rem' }}>
+              <strong>{request.fromDisplayName} joined from your invite!</strong> Confirm the
+              Safety Code below to lock your private chat and start messaging.
+            </div>
+          </div>
+        )}
 
         <div className="settings-card-row" style={{ marginBottom: 14 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0 }}>
@@ -117,22 +130,28 @@ export function AcceptFriendModal({
           </div>
         </div>
 
-        {/* Post-Quantum E2EE Safety Code Verification */}
+        {/* Simple Safety Code Confirmation */}
         <div className="pq-status-card" style={{ marginBottom: 14 }}>
           <div className="pq-badge-row">
             <span className="pq-pill">
-              <ShieldCheck size={12} /> Confirm End-to-End Encryption Codes
+              <ShieldCheck size={12} /> Quick Privacy Check
             </span>
           </div>
-          <p className="settings-row-sub" style={{ margin: '8px 0 10px', lineHeight: 1.45 }}>
-            Compare these ML-KEM-768 + ECDH P-256 verification codes with{' '}
-            <strong>{request.fromDisplayName}</strong> (in person, by voice, or another trusted
-            channel) to confirm nobody is intercepting your keys.
+          <p className="settings-row-sub" style={{ margin: '8px 0 10px', lineHeight: 1.5 }}>
+            To make sure your chat is truly private, compare the <strong>Shared Safety Code</strong>{' '}
+            below with <strong>{request.fromDisplayName}</strong> (in person, by phone, or by text).
           </p>
+
+          <div className="verify-mutual-box" style={{ marginTop: 0, marginBottom: 10 }}>
+            <span className="field-label">Shared Safety Code (Should Match on Both Devices)</span>
+            <code className="fingerprint-code" style={{ fontSize: '1.08rem', color: 'var(--secure)' }}>
+              {mutualCode}
+            </code>
+          </div>
 
           <div className="verify-codes-grid">
             <div className="verify-code-tile">
-              <span className="field-label">Your Encryption Code</span>
+              <span className="field-label">Your Safety Code</span>
               <code className="fingerprint-code">{myFingerprint}</code>
             </div>
             <div className="verify-code-tile">
@@ -141,19 +160,12 @@ export function AcceptFriendModal({
             </div>
           </div>
 
-          <div className="verify-mutual-box">
-            <span className="field-label">Shared Mutual Verification Code (Compare One Code)</span>
-            <code className="fingerprint-code" style={{ fontSize: '1.05rem', color: 'var(--secure)' }}>
-              {mutualCode}
-            </code>
-          </div>
-
           {fingerprintChanged && (
             <div className="verify-warn-box" role="alert">
               <AlertTriangle size={15} />
               <span>
-                Key updated since request was sent (request had <code>{request.fromFingerprint}</code>).
-                Confirm the live code <code>{effectiveTheirFp}</code> above before accepting.
+                {request.fromDisplayName}&apos;s device updated its safety code since sending this
+                request. Make sure the code above matches before confirming.
               </span>
             </div>
           )}
@@ -166,8 +178,8 @@ export function AcceptFriendModal({
               onChange={(e) => setConfirmedCodes(e.target.checked)}
             />
             <span>
-              I confirmed the post-quantum end-to-end encryption codes match with{' '}
-              <strong>{request.fromDisplayName}</strong>.
+              I checked the Safety Code with <strong>{request.fromDisplayName}</strong> and want to
+              start our private encrypted chat.
             </span>
           </label>
         </div>
@@ -175,7 +187,7 @@ export function AcceptFriendModal({
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
           <div className="field-group">
             <label className="field-label" htmlFor="accept-friend-group">
-              Buddy Group
+              Friend Group
             </label>
             <select
               id="accept-friend-group"
@@ -192,13 +204,13 @@ export function AcceptFriendModal({
           </div>
           <div className="field-group">
             <label className="field-label" htmlFor="accept-friend-nick">
-              Optional Nickname
+              Custom Name (Optional)
             </label>
             <input
               id="accept-friend-nick"
               className="field-input"
               maxLength={60}
-              placeholder="Alias"
+              placeholder="e.g. Mom, Bestie"
               value={nickname}
               onChange={(e) => setNickname(e.target.value)}
             />
@@ -235,7 +247,7 @@ export function AcceptFriendModal({
             id="confirm-accept-friend-btn"
           >
             <Check size={15} />
-            {busy ? 'Accepting...' : 'Verify & Accept Friend'}
+            {busy ? 'Connecting...' : 'Confirm & Start Private Chat'}
           </button>
         </div>
       </div>

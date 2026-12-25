@@ -387,7 +387,7 @@ export function BuddySidebar({
             onClick={() => onOpenSettings('security')}
           >
             <ShieldCheck size={14} />{' '}
-            {myKeyFingerprint ? `PQ Code: ${myKeyFingerprint}` : 'Post-Quantum Security'}
+            {myKeyFingerprint ? `Safety Code: ${myKeyFingerprint}` : 'Safety Code & Security'}
           </button>
 
           <button
@@ -436,7 +436,7 @@ export function BuddySidebar({
       <div
         key={entry.id}
         className="list-item"
-        style={{ paddingRight: 6, opacity: isOnline ? 1 : 0.8 }}
+        style={{ paddingRight: isMobileLayout ? 10 : 6, opacity: isOnline ? 1 : 0.8 }}
       >
         <button
           type="button"
@@ -468,12 +468,12 @@ export function BuddySidebar({
               >
                 <span>{label}</span>
                 {entry.verifiedE2ee && (
-                  <span title="E2EE codes verified at friend acceptance">
+                  <span title="Verified private friend">
                     <ShieldCheck size={12} color="var(--secure)" />
                   </span>
                 )}
                 {isMuted && (
-                  <span title="Notifications muted">
+                  <span title="Alerts muted">
                     <BellOff size={11} color="var(--text-muted)" />
                   </span>
                 )}
@@ -484,40 +484,42 @@ export function BuddySidebar({
           </div>
         </button>
 
-        <div className="row-quick-actions">
-          <button
-            type="button"
-            className="row-mini-btn"
-            title="Set custom name / group"
-            onClick={() => onEditFriend(entry, profile)}
-          >
-            <Pencil size={12} />
-          </button>
-          <button
-            type="button"
-            className="row-mini-btn"
-            title={isMuted ? 'Unmute notifications' : 'Mute notifications'}
-            onClick={() => onToggleMute(entry.contactUid, label)}
-          >
-            <BellOff size={12} color={isMuted ? 'var(--brand)' : undefined} />
-          </button>
-          <button
-            type="button"
-            className="row-mini-btn danger"
-            title="Block user"
-            onClick={() => onBlockUser(entry.contactUid, label)}
-          >
-            <Ban size={12} />
-          </button>
-          <button
-            type="button"
-            className="row-mini-btn danger"
-            title="Remove friend"
-            onClick={() => onRemoveBuddy(entry.id)}
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
+        {!isMobileLayout && (
+          <div className="row-quick-actions">
+            <button
+              type="button"
+              className="row-mini-btn"
+              title="Edit nickname / group"
+              onClick={() => onEditFriend(entry, profile)}
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              className="row-mini-btn"
+              title={isMuted ? 'Unmute alerts' : 'Mute alerts'}
+              onClick={() => onToggleMute(entry.contactUid, label)}
+            >
+              <BellOff size={12} color={isMuted ? 'var(--brand)' : undefined} />
+            </button>
+            <button
+              type="button"
+              className="row-mini-btn danger"
+              title="Block person"
+              onClick={() => onBlockUser(entry.contactUid, label)}
+            >
+              <Ban size={12} />
+            </button>
+            <button
+              type="button"
+              className="row-mini-btn danger"
+              title="Remove friend"
+              onClick={() => onRemoveBuddy(entry.id)}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        )}
       </div>
     );
   };
@@ -609,7 +611,7 @@ export function BuddySidebar({
         <button
           type="button"
           className="icon-action-btn"
-          title="Send Friend Request by @handle"
+          title="Invite or Add a Friend"
           onClick={onOpenSendFriendRequest}
           id="open-add-buddy-btn"
         >
@@ -658,17 +660,21 @@ export function BuddySidebar({
                       <Avatar name={req.fromDisplayName} photoURL={req.fromPhotoURL} size="sm" />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="item-title">{req.fromDisplayName}</div>
-                        <div className="item-sub">@{req.fromHandle} wants to connect</div>
+                        <div className="item-sub">
+                          {req.note?.toLowerCase().includes('invite')
+                            ? 'Joined from your invite — confirm to chat!'
+                            : `@${req.fromHandle} wants to connect`}
+                        </div>
                       </div>
                     </div>
                     <button
                       type="button"
                       className="primary-btn"
-                      style={{ width: '100%', padding: '6px 10px', fontSize: '0.76rem', marginTop: 7 }}
+                      style={{ width: '100%', padding: '7px 10px', fontSize: '0.78rem', marginTop: 7 }}
                       onClick={() => onReviewFriendRequest(req)}
                       id={`review-request-${req.fromUid}`}
                     >
-                      <ShieldCheck size={13} /> Verify Codes &amp; Respond
+                      <ShieldCheck size={14} /> Confirm &amp; Connect
                     </button>
                   </div>
                 ))}
@@ -678,16 +684,16 @@ export function BuddySidebar({
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                       <div style={{ minWidth: 0 }}>
                         <div className="item-title" style={{ fontSize: '0.78rem' }}>
-                          Pending Request Sent
+                          Waiting for Confirmation
                         </div>
-                        <div className="item-sub">Waiting for them to confirm E2EE codes</div>
+                        <div className="item-sub">Your friend will confirm your Safety Code to start chatting</div>
                       </div>
                       <button
                         type="button"
                         className="ghost-btn"
                         style={{ padding: '4px 8px', fontSize: '0.72rem' }}
                         onClick={() => onCancelOutgoingRequest(req)}
-                        title="Cancel outgoing request"
+                        title="Cancel request"
                       >
                         <X size={12} /> Cancel
                       </button>
@@ -717,18 +723,17 @@ export function BuddySidebar({
                 type="button"
                 className="group-add-btn"
                 onClick={onOpenStartDm}
-                title="Start a new Direct Message by @handle"
+                title="Start a new message"
                 id="sidebar-new-dm-btn"
               >
-                <Plus size={12} /> New DM
+                <Plus size={12} /> New
               </button>
             </div>
             {openGroups.dms && (
               <div>
                 {sortedDms.length === 0 ? (
                   <div className="empty-group-hint">
-                    No direct messages yet. Click <strong>New DM</strong> to message by @handle,
-                    or click a member in a chat room.
+                    No messages yet. Invite a friend by email or text, or tap <strong>+ New</strong>.
                   </div>
                 ) : (
                   sortedDms.map((dm) => {
@@ -745,8 +750,7 @@ export function BuddySidebar({
                     const unread = unreadCounts[dm.id] || 0;
                     const isMuted = otherUid ? mutedUids.has(otherUid) : false;
                     const previewLine =
-                      dm.lastMessageText ||
-                      (info.screenName ? `${info.screenName} · Encrypted chat` : 'Post-quantum encrypted chat');
+                      dm.lastMessageText || 'Private chat';
                     return (
                       <button
                         key={dm.id}
@@ -768,24 +772,12 @@ export function BuddySidebar({
                               style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                             >
                               <span>{displayName}</span>
-                              {info.screenName && info.screenName !== displayName && (
-                                <span
-                                  style={{
-                                    fontFamily: 'var(--font-mono)',
-                                    fontSize: '0.68rem',
-                                    fontWeight: 500,
-                                    color: 'var(--text-muted)',
-                                  }}
-                                >
-                                  {info.screenName}
-                                </span>
-                              )}
                               {!buddy && (
                                 <span
                                   className="dm-stranger-pill"
                                   title="Not on your Friends List yet — open chat to add"
                                 >
-                                  DM
+                                  New
                                 </span>
                               )}
                               {isMuted && <BellOff size={11} color="var(--text-muted)" />}
@@ -851,7 +843,7 @@ export function BuddySidebar({
                           <div className="item-sub">
                             {room.lastMessageText
                               ? `${room.lastMessageSender}: ${room.lastMessageText}`
-                              : room.topic || 'Encrypted chat room'}
+                              : room.topic || 'Private chat room'}
                           </div>
                         </div>
                         {unread > 0 && <span className="unread-pill">{unread}</span>}
@@ -880,15 +872,15 @@ export function BuddySidebar({
                   <span className="group-count">{onlineBuddies.length}</span>
                 </button>
                 <button type="button" className="group-add-btn" onClick={onOpenSendFriendRequest}>
-                  <Plus size={12} /> Add
+                  <Plus size={12} /> Invite
                 </button>
               </div>
               {openGroups.online && (
                 <div>
                   {onlineBuddies.length === 0 ? (
                     <div className="empty-group-hint">
-                      No friends online right now. Share your @{myProfile?.handle} or click + Add
-                      with a friend&apos;s exact @handle.
+                      No friends online right now. Tap <strong>+ Invite</strong> to invite a friend
+                      by email or text!
                     </div>
                   ) : (
                     onlineBuddies.map(({ entry, profile }) => renderBuddyRow(entry, profile, true))

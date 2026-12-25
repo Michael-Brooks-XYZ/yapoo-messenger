@@ -1,71 +1,75 @@
 rules_version = '2';
 
 // Assumed Data Model & Privacy Architecture:
+// - Invite-only registration: brand-new users must atomically claim a pending /invitations/{inviteCode} to create /profiles/{uid}.
 // - ZERO public user directory: allow list is FALSE on /profiles, /userKeys, and /handleDirectory.
-// - All access requires Google Sign-In (request.auth != null).
-// - Friends connect via exact @handle lookup (/handleDirectory/{handle} get-only, bound to active profile handle)
+// - All access requires Google Sign-In (request.auth != null) and registered member status (/profiles/{uid}).
+// - Friends connect via Email/SMS/Link invitations OR exact @handle lookup (/handleDirectory/{handle} get-only for members)
 //   -> /friendRequests/{fromUid}_{toUid} (with live userKeys fingerprint binding)
 //   -> atomic mutual acceptance into /buddies/{ownerId}_{contactUid} with mutual existsAfter & E2EE code verification.
-// - Blocks (/blocks/{ownerId}_{targetUid}) are enforced server-side across /profiles, /friendRequests, /buddies,
-//   DM creation, and DM messaging/BUZZ!! alerts. Mutes (/mutes/{ownerId}_{targetUid}) are owner-private.
-// - Mandatory client-side Hybrid Post-Quantum E2EE (ML-KEM-768 + ECDH P-256 + AES-256-GCM) for all text messages.
+// - DM-first messaging is supported between registered non-blocked members; blocks (/blocks/{ownerId}_{targetUid}) are enforced
+//   server-side across /profiles, /invitations, /friendRequests, /buddies, DM creation, and DM messaging/BUZZ!! alerts.
+// - Mandatory client-side Hybrid Post-Quantum E2EE (ML-KEM-768 + ECDH P-256 + AES-256-GCM) for all text messages and P2P media cards.
 //
 // Access Matrix:
 // - profiles/{uid}:
-//     get: owner, OR non-blocked mutual accepted buddy (isBuddyOf both ways)
-//     list: denied (no public directory; no unsolicited request peeking)
-//     create/update/delete: owner (uid == request.auth.uid)
-// - handleDirectory/{handle}:
-//     get: authenticated user (exact @handle lookup only)
-//     list: denied (prevents handle enumeration)
-//     create: authenticated user claiming unclaimed handle matching getAfter(/profiles/{uid}).handle
-//     update: current handle owner matching getAfter(/profiles/{uid}).handle
-//     delete: current handle owner (resource.data.uid == request.auth.uid)
-// - userKeys/{uid}:
-//     get: authenticated user (public ML-KEM-768 + ECDH P-256 keys only)
+//     get: owner, OR non-blocked registered member who is a mutual buddy OR active DM counterpart
 //     list: denied (no public directory)
-//     create/update: owner with strict keyVersion increment whenever key material changes
+//     create: owner atomically claiming a pending /invitations/{inviteCode}
+//     update/delete: owner (uid == request.auth.uid; inviteCode immutable)
+// - invitations/{inviteCode}:
+//     get: authenticated if doc does not exist, status == 'pending', OR caller is inviter/claimer (prevents post-claim peeking)
+//     list/delete: registered inviter only (inviterUid == request.auth.uid)
+//     create: registered member only with strict schema bounds
+//     update: single-use pending -> claimed transition (only status/claimedByUid/claimedAt mutable), atomic with profile & friendRequest
+// - handleDirectory/{handle}:
+//     get: registered member only (exact @handle lookup only; no uninvited probing)
+//     list: denied (prevents handle enumeration)
+//     create: member (or atomic invite claimer) claiming unclaimed handle matching getAfter(/profiles/{uid}).handle
+//     update/delete: registered current handle owner
+// - userKeys/{uid}:
+//     get: owner OR registered member (public ML-KEM-768 + ECDH P-256 keys only)
+//     list: denied (no public directory)
+//     create: owner who is a member (or becoming a member in the same atomic invite-claim batch)
+//     update: registered/becoming member owner with strict keyVersion increment whenever key material changes
 //     delete: denied (preserves monotonic keyVersion)
 // - friendRequests/{reqId} (ID: {fromUid}_{toUid}):
-//     get: sender or recipient (including null-doc probe for own pair)
-//     list: sender (fromUid == uid) or recipient (toUid == uid)
-//     create: sender (fromUid == uid), fromFingerprint matches userKeys/{uid}, target exists, neither blocked, not already buddies
+//     get: registered member sender or recipient (including null-doc probe for own pair)
+//     list: registered member sender or recipient
+//     create: member (or atomic invite claimer), fromFingerprint matches userKeys/{uid}, target exists, neither blocked, not already buddies
 //     update: denied (immutable)
-//     delete: sender (cancel) or recipient (decline / atomic accept)
+//     delete: registered member sender or recipient
 // - buddies/{buddyId} (ID: {ownerId}_{contactUid}):
-//     get: owner (or null-doc probe for own prefix)
-//     list: owner (ownerId == uid)
+//     get/list: registered member owner
 //     create / atomic re-accept update: ONLY via atomic acceptance of an existing friendRequests/{sender}_{recipient}
 //       deleted in the same batch, requiring mutual existsAfter of both buddy records, live userKeys fingerprint binding,
 //       verifiedE2ee == true, and no block in either direction
 //     update (metadata): owner editing only group/nickname
-//     delete: either party (ownerId == uid || contactUid == uid) to cleanly dissolve mutual friendship
+//     delete: either registered party to cleanly dissolve mutual friendship
 // - mutes/{muteId} & blocks/{blockId} (ID: {ownerId}_{targetUid}):
-//     get/list/create/delete: strictly owner (ownerId == request.auth.uid); update denied
+//     get/list/create/delete: strictly registered owner; update denied
 // - conversations/{conversationId}:
-//     get: member/public room (or null-doc probe for own canonical DM or 3 starter rooms)
-//     list: authenticated where isPublic == true OR uid in participantIds
-//     create: owner with empty summary; DMs require mutual buddy relationship and no block in either direction
+//     get: registered member/public room (or null-doc probe for own canonical DM or 3 starter rooms)
+//     list: registered member where isPublic == true OR uid in participantIds
+//     create: registered owner with empty summary; DMs require both participant profiles to exist and no block in either direction
 //     update: (a) room owner editing name/topic/icon, OR (b) non-blocked member atomic batch summary paired with child message create
-//     delete: room owner only
+//     delete: registered room owner only
 // - conversations/{conversationId}/keyBoxes/{recipientUid}:
 //     get: recipientUid == uid (and conversation access)
 //     list: denied
-//     create: owner OR keyBox-holder fulfilling matching keyRequests/{recipientUid}, bound to userKeys.keyVersion
-//     update: self-rekey OR keyBox-holder fulfilling newer keyRequest, bound to userKeys.keyVersion
-//     delete: recipientUid == uid
+//     create/update: non-blocked member owner or keyBox-holder fulfilling matching keyRequests/{recipientUid}, bound to userKeys.keyVersion
+//     delete: registered member recipientUid == uid
 // - conversations/{conversationId}/keyRequests/{uid}:
-//     get/list: conversation members
-//     create/update: owner with keyVersion matching userKeys/{uid}
-//     delete: owner OR keyBox-holder after fulfilling keyBoxes/{uid}
+//     get/list: registered conversation members
+//     create/update: registered owner with keyVersion matching userKeys/{uid}
+//     delete: registered owner OR keyBox-holder after fulfilling keyBoxes/{uid}
 // - conversations/{conversationId}/messages/{messageId}:
-//     get/list: conversation members
-//     create: non-blocked member with mandatory PQ-E2EE for text, atomically paired with parent summary (id, sender, time, text)
+//     get/list: registered conversation members
+//     create: non-blocked registered member with mandatory PQ-E2EE for text/p2p_media, atomically paired with parent summary
 //     update: denied
-//     delete: sender only
-// - conversations/{conversationId}/typing/{uid}:
-//     get/list: conversation members
-//     create/update/delete: owner
+//     delete: registered sender only
+// - conversations/{conversationId}/typing/{uid}, webcamSessions/{uid}, rtcSignals/{signalId}:
+//     strictly scoped to registered non-blocked conversation participants
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -75,6 +79,16 @@ service cloud.firestore {
 
     function isOwner(userId) {
       return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isRegisteredMember() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
+    }
+
+    function isMemberAfter() {
+      return isAuthenticated() &&
+        existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid));
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -98,9 +112,16 @@ service cloud.firestore {
         fp.matches("^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$");
     }
 
+    function isValidInviteCode(code) {
+      return code is string &&
+        code.size() >= 10 &&
+        code.size() <= 32 &&
+        code.matches("^[A-Z0-9_-]+$");
+    }
+
     function matchesUserKeyFingerprint(uid, fp) {
       let keyPath = /databases/$(database)/documents/userKeys/$(uid);
-      return exists(keyPath) && get(keyPath).data.keyFingerprint == fp;
+      return existsAfter(keyPath) && getAfter(keyPath).data.keyFingerprint == fp;
     }
 
     function isBlockedBy(blockerUid, targetUid) {
@@ -123,6 +144,72 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/conversations/$(canonicalDmId(uidA, uidB)));
     }
 
+    function hasValidClaimedInvite(inviteCode) {
+      let invPath = /databases/$(database)/documents/invitations/$(inviteCode);
+      return isValidInviteCode(inviteCode) &&
+        exists(invPath) &&
+        get(invPath).data.status == 'pending' &&
+        get(invPath).data.inviterUid != request.auth.uid &&
+        existsAfter(invPath) &&
+        getAfter(invPath).data.status == 'claimed' &&
+        getAfter(invPath).data.claimedByUid == request.auth.uid;
+    }
+
+    function isValidInvitationCreate(data, inviteCode) {
+      return data.keys().hasAll([
+          'code', 'inviterUid', 'inviterName', 'inviterHandle', 'inviterPhotoURL',
+          'inviterCode', 'channel', 'recipientHint', 'group', 'note',
+          'status', 'claimedByUid', 'createdAt', 'claimedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'inviterUid', 'inviterName', 'inviterHandle', 'inviterPhotoURL',
+          'inviterCode', 'channel', 'recipientHint', 'group', 'note',
+          'status', 'claimedByUid', 'createdAt', 'claimedAt'
+        ]) &&
+        isValidInviteCode(data.code) && data.code == inviteCode &&
+        data.inviterUid is string && data.inviterUid == request.auth.uid && data.inviterUid.size() <= 128 &&
+        data.inviterName is string && data.inviterName.size() >= 1 && data.inviterName.size() <= 60 &&
+        data.inviterHandle is string && data.inviterHandle.size() >= 2 && data.inviterHandle.size() <= 32 &&
+        data.inviterHandle.matches("^[a-z0-9._-]+$") &&
+        isValidOptionalUrl(data.inviterPhotoURL) &&
+        isValidFingerprint(data.inviterCode) &&
+        matchesUserKeyFingerprint(request.auth.uid, data.inviterCode) &&
+        data.channel is string && data.channel in ['email', 'sms', 'link'] &&
+        data.recipientHint is string && data.recipientHint.size() <= 80 &&
+        data.group is string && data.group.size() >= 1 && data.group.size() <= 40 &&
+        data.note is string && data.note.size() <= 140 &&
+        data.status == 'pending' &&
+        data.claimedByUid == '' &&
+        data.createdAt is timestamp && data.createdAt == request.time &&
+        data.claimedAt == null;
+    }
+
+    function isValidInvitationClaim(data, inviteCode) {
+      return resource.data.status == 'pending' &&
+        resource.data.code == inviteCode &&
+        resource.data.inviterUid != request.auth.uid &&
+        data.keys().hasAll([
+          'code', 'inviterUid', 'inviterName', 'inviterHandle', 'inviterPhotoURL',
+          'inviterCode', 'channel', 'recipientHint', 'group', 'note',
+          'status', 'claimedByUid', 'createdAt', 'claimedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'inviterUid', 'inviterName', 'inviterHandle', 'inviterPhotoURL',
+          'inviterCode', 'channel', 'recipientHint', 'group', 'note',
+          'status', 'claimedByUid', 'createdAt', 'claimedAt'
+        ]) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimedAt']) &&
+        data.status == 'claimed' &&
+        data.claimedByUid is string && data.claimedByUid == request.auth.uid && data.claimedByUid.size() <= 128 &&
+        data.claimedAt is timestamp && data.claimedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/profiles/$(request.auth.uid)) &&
+        !isBlockedBy(resource.data.inviterUid, request.auth.uid) &&
+        !isBlockedBy(request.auth.uid, resource.data.inviterUid) &&
+        (resource.data.inviterUid == 'system-bootstrap' ||
+         areMutualBuddies(request.auth.uid, resource.data.inviterUid) ||
+         existsAfter(/databases/$(database)/documents/friendRequests/$(request.auth.uid + '_' + resource.data.inviterUid)));
+    }
+
     function isValidProfile(data, uid) {
       return data.keys().hasAll([
           'uid', 'displayName', 'handle', 'photoURL',
@@ -130,7 +217,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'displayName', 'handle', 'photoURL',
-          'status', 'statusMessage', 'lastSeenAt', 'createdAt'
+          'status', 'statusMessage', 'inviteCode', 'lastSeenAt', 'createdAt'
         ]) &&
         data.uid is string && data.uid == uid && data.uid.size() <= 128 &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
@@ -139,6 +226,7 @@ service cloud.firestore {
         isValidOptionalUrl(data.photoURL) &&
         isValidStatus(data.status) &&
         data.statusMessage is string && data.statusMessage.size() <= 140 &&
+        (!('inviteCode' in data) || isValidInviteCode(data.inviteCode)) &&
         data.lastSeenAt is timestamp &&
         data.createdAt is timestamp;
     }
@@ -332,12 +420,13 @@ service cloud.firestore {
 
     function canAccessConversation(conversationId) {
       let convPath = /databases/$(database)/documents/conversations/$(conversationId);
-      return exists(convPath) && canAccessConversationData(get(convPath).data);
+      return isRegisteredMember() && exists(convPath) && canAccessConversationData(get(convPath).data);
     }
 
     function canSendToConversation(conversationId) {
       let convPath = /databases/$(database)/documents/conversations/$(conversationId);
-      return exists(convPath) &&
+      return isRegisteredMember() &&
+        exists(convPath) &&
         canAccessConversationData(get(convPath).data) &&
         !isDmBlockedData(get(convPath).data);
     }
@@ -524,36 +613,54 @@ service cloud.firestore {
 
     match /profiles/{uid} {
       allow get: if isOwner(uid) ||
-        (isAuthenticated() &&
+        (isRegisteredMember() &&
          !isBlockedBy(uid, request.auth.uid) &&
          (areMutualBuddies(uid, request.auth.uid) || hasActiveDmWith(uid, request.auth.uid)));
       allow list: if false;
       allow create: if isOwner(uid) &&
         isValidProfile(request.resource.data, uid) &&
+        'inviteCode' in request.resource.data &&
+        hasValidClaimedInvite(request.resource.data.inviteCode) &&
         request.resource.data.createdAt == request.time &&
         request.resource.data.lastSeenAt == request.time;
       allow update: if isOwner(uid) &&
         isValidProfile(request.resource.data, uid) &&
-        areImmutableFieldsUnchanged(['uid', 'createdAt']) &&
+        areImmutableFieldsUnchanged(['uid', 'createdAt', 'inviteCode']) &&
         request.resource.data.lastSeenAt == request.time;
       allow delete: if isOwner(uid);
     }
 
-    match /handleDirectory/{handle} {
-      allow get: if isAuthenticated();
-      allow list: if false;
-      allow create: if isAuthenticated() && isValidHandleLookup(request.resource.data, handle);
+    match /invitations/{inviteCode} {
+      allow get: if isAuthenticated() && (
+        resource == null ||
+        resource.data.status == 'pending' ||
+        resource.data.inviterUid == request.auth.uid ||
+        resource.data.claimedByUid == request.auth.uid
+      );
+      allow list: if isRegisteredMember() && resource.data.inviterUid == request.auth.uid;
+      allow create: if isRegisteredMember() &&
+        isValidInvitationCreate(request.resource.data, inviteCode);
       allow update: if isAuthenticated() &&
+        isValidInvitationClaim(request.resource.data, inviteCode);
+      allow delete: if isRegisteredMember() && resource.data.inviterUid == request.auth.uid;
+    }
+
+    match /handleDirectory/{handle} {
+      allow get: if isRegisteredMember();
+      allow list: if false;
+      allow create: if isMemberAfter() && isValidHandleLookup(request.resource.data, handle);
+      allow update: if isRegisteredMember() &&
         resource.data.uid == request.auth.uid &&
         isValidHandleLookup(request.resource.data, handle);
-      allow delete: if isAuthenticated() && resource.data.uid == request.auth.uid;
+      allow delete: if isRegisteredMember() && resource.data.uid == request.auth.uid;
     }
 
     match /userKeys/{uid} {
-      allow get: if isAuthenticated();
+      allow get: if isOwner(uid) || isRegisteredMember();
       allow list: if false;
-      allow create: if isOwner(uid) && isValidUserKey(request.resource.data, uid);
+      allow create: if isOwner(uid) && isMemberAfter() && isValidUserKey(request.resource.data, uid);
       allow update: if isOwner(uid) &&
+        (isRegisteredMember() || isMemberAfter()) &&
         isValidUserKey(request.resource.data, uid) &&
         areImmutableFieldsUnchanged(['uid']) &&
         ((request.resource.data.pqPublicKey == resource.data.pqPublicKey &&
@@ -565,16 +672,16 @@ service cloud.firestore {
     }
 
     match /friendRequests/{reqId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isRegisteredMember() && (
         (resource != null &&
          (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid)) ||
         (resource == null &&
          reqId.split('_').size() == 2 &&
          (reqId.split('_')[0] == request.auth.uid || reqId.split('_')[1] == request.auth.uid))
       );
-      allow list: if isAuthenticated() &&
+      allow list: if isRegisteredMember() &&
         (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
-      allow create: if isAuthenticated() &&
+      allow create: if isMemberAfter() &&
         isValidFriendRequest(request.resource.data, reqId) &&
         matchesUserKeyFingerprint(request.auth.uid, request.resource.data.fromFingerprint) &&
         exists(/databases/$(database)/documents/profiles/$(request.resource.data.toUid)) &&
@@ -582,12 +689,12 @@ service cloud.firestore {
         !isBlockedBy(request.auth.uid, request.resource.data.toUid) &&
         !areMutualBuddies(request.auth.uid, request.resource.data.toUid);
       allow update: if false;
-      allow delete: if isAuthenticated() &&
+      allow delete: if isRegisteredMember() &&
         (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
     }
 
     match /buddies/{buddyId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isRegisteredMember() && (
         (resource != null && resource.data.ownerId == request.auth.uid) ||
         (resource == null &&
           buddyId.split('_').size() == 2 &&
@@ -595,58 +702,58 @@ service cloud.firestore {
           buddyId.split('_')[1].size() >= 1 &&
           buddyId.split('_')[1] != request.auth.uid)
       );
-      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
-      allow create: if isAuthenticated() &&
+      allow list: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
+      allow create: if isRegisteredMember() &&
         isValidAcceptedBuddySelf(request.resource.data, buddyId);
-      allow create: if isAuthenticated() &&
+      allow create: if isRegisteredMember() &&
         isValidAcceptedBuddyReciprocal(request.resource.data, buddyId);
-      allow update: if isAuthenticated() &&
+      allow update: if isRegisteredMember() &&
         resource.data.ownerId == request.auth.uid &&
         isValidBuddy(request.resource.data, buddyId) &&
         areImmutableFieldsUnchanged(['ownerId', 'contactUid', 'createdAt', 'verifiedE2ee', 'verifiedFingerprint']);
-      allow update: if isAuthenticated() &&
+      allow update: if isRegisteredMember() &&
         areImmutableFieldsUnchanged(['ownerId', 'contactUid']) &&
         isValidAcceptedBuddySelf(request.resource.data, buddyId);
-      allow update: if isAuthenticated() &&
+      allow update: if isRegisteredMember() &&
         areImmutableFieldsUnchanged(['ownerId', 'contactUid']) &&
         isValidAcceptedBuddyReciprocal(request.resource.data, buddyId);
-      allow delete: if isAuthenticated() &&
+      allow delete: if isRegisteredMember() &&
         (resource.data.ownerId == request.auth.uid || resource.data.contactUid == request.auth.uid);
     }
 
     match /mutes/{muteId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isRegisteredMember() && (
         (resource != null && resource.data.ownerId == request.auth.uid) ||
         (resource == null &&
           muteId.split('_').size() == 2 &&
           muteId.split('_')[0] == request.auth.uid)
       );
-      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
-      allow create: if isAuthenticated() && isValidModerationEntry(request.resource.data, muteId);
+      allow list: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
+      allow create: if isRegisteredMember() && isValidModerationEntry(request.resource.data, muteId);
       allow update: if false;
-      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
     }
 
     match /blocks/{blockId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isRegisteredMember() && (
         (resource != null && resource.data.ownerId == request.auth.uid) ||
         (resource == null &&
           blockId.split('_').size() == 2 &&
           blockId.split('_')[0] == request.auth.uid)
       );
-      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
-      allow create: if isAuthenticated() && isValidModerationEntry(request.resource.data, blockId);
+      allow list: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
+      allow create: if isRegisteredMember() && isValidModerationEntry(request.resource.data, blockId);
       allow update: if false;
-      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow delete: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
     }
 
     match /conversations/{conversationId} {
-      allow get: if isAuthenticated() && (
+      allow get: if isRegisteredMember() && (
         (resource != null && canAccessConversationData(resource.data)) ||
         (resource == null && (isParticipantDmId(conversationId) || isStarterRoomId(conversationId)))
       );
-      allow list: if isAuthenticated() && canAccessConversationData(resource.data);
-      allow create: if isAuthenticated() &&
+      allow list: if isRegisteredMember() && canAccessConversationData(resource.data);
+      allow create: if isRegisteredMember() &&
         request.resource.data.ownerId == request.auth.uid &&
         isValidConversation(request.resource.data, conversationId) &&
         request.resource.data.createdAt == request.time &&
@@ -661,15 +768,15 @@ service cloud.firestore {
           request.auth.uid in request.resource.data.participantIds &&
           isDmValidParticipants(request.resource.data) &&
           !isDmBlockedData(request.resource.data)));
-      allow update: if isAuthenticated() &&
+      allow update: if isRegisteredMember() &&
         isValidConversation(request.resource.data, conversationId) &&
         areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
         isValidRoomOwnerEdit();
-      allow update: if isAuthenticated() &&
+      allow update: if isRegisteredMember() &&
         isValidConversation(request.resource.data, conversationId) &&
         areImmutableFieldsUnchanged(['type', 'isPublic', 'ownerId', 'participantIds', 'createdAt']) &&
         isValidSummaryUpdate(conversationId);
-      allow delete: if isAuthenticated() &&
+      allow delete: if isRegisteredMember() &&
         resource.data.type == 'room' &&
         resource.data.ownerId == request.auth.uid;
 
@@ -693,7 +800,7 @@ service cloud.firestore {
           (recipientUid == request.auth.uid ||
            (callerHoldsKeyBox(conversationId) &&
             hasNewerKeyRequest(conversationId, recipientUid, resource.data.keyVersion, request.resource.data.keyVersion)));
-        allow delete: if isOwner(recipientUid);
+        allow delete: if isRegisteredMember() && isOwner(recipientUid);
       }
 
       match /keyRequests/{uid} {
@@ -702,7 +809,7 @@ service cloud.firestore {
           canSendToConversation(conversationId) &&
           isValidKeyRequest(request.resource.data, uid) &&
           matchesRecipientUserKeyVersion(uid, request.resource.data.keyVersion);
-        allow delete: if isOwner(uid) ||
+        allow delete: if (isRegisteredMember() && isOwner(uid)) ||
           (isAuthenticated() &&
            canAccessConversation(conversationId) &&
            callerHoldsKeyBox(conversationId) &&
@@ -720,7 +827,7 @@ service cloud.firestore {
           getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageAt == request.time &&
           getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.lastMessageText == request.resource.data.text;
         allow update: if false;
-        allow delete: if isAuthenticated() && resource.data.senderId == request.auth.uid;
+        allow delete: if isRegisteredMember() && resource.data.senderId == request.auth.uid;
       }
 
       match /typing/{uid} {
@@ -728,7 +835,7 @@ service cloud.firestore {
         allow create, update: if isOwner(uid) &&
           canSendToConversation(conversationId) &&
           isValidTyping(request.resource.data, uid);
-        allow delete: if isOwner(uid);
+        allow delete: if isRegisteredMember() && isOwner(uid);
       }
 
       match /webcamSessions/{uid} {
@@ -736,7 +843,7 @@ service cloud.firestore {
         allow create, update: if isOwner(uid) &&
           canSendToConversation(conversationId) &&
           isValidWebcamSession(request.resource.data, uid);
-        allow delete: if isOwner(uid);
+        allow delete: if isRegisteredMember() && isOwner(uid);
       }
 
       match /rtcSignals/{signalId} {

@@ -1,14 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Camera,
-  Eye,
   Mic,
   MicOff,
   PhoneOff,
-  Radio,
-  Sparkles,
+  SwitchCamera,
   Video,
-  VideoOff,
   X,
 } from 'lucide-react';
 import {
@@ -28,7 +25,6 @@ import type { MediaPayload, RetroCamPreset, RtcSignal, WebcamSession } from '../
 
 interface RetroCamConfig {
   label: string;
-  sublabel: string;
   width: number;
   height: number;
   fps: number;
@@ -39,8 +35,7 @@ interface RetroCamConfig {
 
 const RETRO_CAM_PRESETS: Record<RetroCamPreset, RetroCamConfig> = {
   classic_2002: {
-    label: 'Classic 2002',
-    sublabel: '160×120 · 8 fps · 56K/DSL',
+    label: "Classic '02",
     width: 160,
     height: 120,
     fps: 8,
@@ -49,8 +44,7 @@ const RETRO_CAM_PRESETS: Record<RetroCamPreset, RetroCamConfig> = {
     pixelated: true,
   },
   super_2005: {
-    label: 'RetroCam 2005',
-    sublabel: '240×180 · 12 fps · Retro CCD',
+    label: "Retro '05",
     width: 240,
     height: 180,
     fps: 12,
@@ -59,8 +53,7 @@ const RETRO_CAM_PRESETS: Record<RetroCamPreset, RetroCamConfig> = {
     pixelated: false,
   },
   clear_retro: {
-    label: 'Clear Retro',
-    sublabel: '320×240 · 15 fps · Broadband',
+    label: 'Clear',
     width: 320,
     height: 240,
     fps: 15,
@@ -100,13 +93,13 @@ export function RetroWebcamModal({
 }: RetroWebcamModalProps) {
   const [preset, setPreset] = useState<RetroCamPreset>('super_2005');
   const [broadcasting, setBroadcasting] = useState(false);
-  const [watchingRemote, setWatchingRemote] = useState(false);
-  const [audioEnabled, setAudioEnabled] = useState(false);
-  const [crtOverlay, setCrtOverlay] = useState(true);
-  const [connectionState, setConnectionState] = useState<string>('Standby');
+  const [audioEnabled, setAudioEnabled] = useState(true);
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
+  const [statusLabel, setStatusLabel] = useState<string>('Ready');
   const [errorMsg, setErrorMsg] = useState('');
   const [snapping, setSnapping] = useState(false);
   const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
+  const [swapMainView, setSwapMainView] = useState(false);
 
   const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
   const localCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -118,10 +111,9 @@ export function RetroWebcamModal({
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const processedSignalsRef = useRef<Set<string>>(new Set());
+  const autoConnectedRef = useRef(false);
   const presetRef = useRef<RetroCamPreset>(preset);
   presetRef.current = preset;
-  const crtOverlayRef = useRef<boolean>(crtOverlay);
-  crtOverlayRef.current = crtOverlay;
 
   const sendSignal = useCallback(
     async (kind: RtcSignal['kind'], payloadObj: unknown) => {
@@ -190,19 +182,18 @@ export function RetroWebcamModal({
       if (remoteVideoRef.current && stream) {
         remoteVideoRef.current.srcObject = stream;
         setHasRemoteVideo(true);
-        setWatchingRemote(true);
-        setConnectionState(`Receiving ${partnerName}'s Retro Cam`);
+        setStatusLabel(`Live with ${partnerName}`);
       }
     };
 
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState;
       if (st === 'connected') {
-        setConnectionState(`Connected to ${partnerName} (P2P Retro)`);
+        setStatusLabel(`Live with ${partnerName}`);
       } else if (st === 'connecting') {
-        setConnectionState(`Connecting to ${partnerName}...`);
+        setStatusLabel(`Connecting to ${partnerName}...`);
       } else if (st === 'disconnected' || st === 'failed') {
-        setConnectionState('Connection interrupted — click Reconnect or Restart Cam');
+        setStatusLabel('Connection lost — tap Start to reconnect');
         setHasRemoteVideo(false);
       }
     };
@@ -213,7 +204,6 @@ export function RetroWebcamModal({
         pc.addTrack(track, localStream);
       }
     } else {
-      // One-way viewer mode (classic "View Webcam" without turning on local camera)
       pc.addTransceiver('video', { direction: 'recvonly' });
       pc.addTransceiver('audio', { direction: 'recvonly' });
     }
@@ -250,7 +240,6 @@ export function RetroWebcamModal({
           canvas.height = activeCfg.height;
         }
         ctx.imageSmoothingEnabled = !activeCfg.pixelated;
-        // Classic slightly desaturated warm early-2000s CCD webcam tint
         ctx.filter =
           presetRef.current === 'classic_2002'
             ? 'contrast(1.14) saturate(0.84) sepia(0.12) brightness(1.02)'
@@ -258,23 +247,21 @@ export function RetroWebcamModal({
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
         ctx.filter = 'none';
 
-        // Subtle CRT scanlines + retro timestamp watermark
-        if (crtOverlayRef.current && activeCfg.scanlines) {
+        if (activeCfg.scanlines) {
           ctx.fillStyle = 'rgba(18, 12, 32, 0.14)';
           for (let y = 0; y < canvas.height; y += 3) {
             ctx.fillRect(0, y, canvas.width, 1);
           }
         }
-        ctx.fillStyle = 'rgba(15, 10, 26, 0.62)';
-        ctx.fillRect(0, canvas.height - 15, canvas.width, 15);
+        ctx.fillStyle = 'rgba(15, 10, 26, 0.58)';
+        ctx.fillRect(0, canvas.height - 14, canvas.width, 14);
         ctx.fillStyle = '#e9d5ff';
         ctx.font = 'bold 9px monospace';
         const nowStr = new Date().toLocaleTimeString([], {
           hour: '2-digit',
           minute: '2-digit',
-          second: '2-digit',
         });
-        ctx.fillText(`YAPOO! CAM · ${activeCfg.fps}FPS · ${nowStr}`, 5, canvas.height - 4);
+        ctx.fillText(`YAPOO! CAM · ${nowStr}`, 5, canvas.height - 4);
       }, intervalMs);
     },
     [stopDrawLoop]
@@ -296,8 +283,7 @@ export function RetroWebcamModal({
       }
       closePeerConnection();
       setBroadcasting(false);
-      setWatchingRemote(false);
-      setConnectionState('Standby');
+      setStatusLabel('Ready');
 
       if (notifyPeer) {
         void sendSignal('bye', { reason: 'stopped' });
@@ -312,82 +298,116 @@ export function RetroWebcamModal({
   const startOfferToPartner = useCallback(async () => {
     if (!partnerUid) return;
     const pc = createPeerConnection();
-    setConnectionState(`Calling ${partnerName}'s RetroCam...`);
+    setStatusLabel(`Calling ${partnerName}...`);
     try {
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       await applyRetroBitrateCap(pc, RETRO_CAM_PRESETS[presetRef.current].maxBitrate);
       await sendSignal('offer', offer);
     } catch {
-      setErrorMsg('Could not establish peer connection. Try restarting webcam.');
+      setErrorMsg('Could not connect video call. Try again.');
     }
   }, [applyRetroBitrateCap, createPeerConnection, partnerName, partnerUid, sendSignal]);
 
-  const handleStartBroadcast = async () => {
-    setErrorMsg('');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setErrorMsg('Webcam capture requires a modern browser over HTTPS or localhost.');
-      return;
+  const startCameraStream = useCallback(
+    async (nextFacing: 'user' | 'environment', wantAudio: boolean) => {
+      setErrorMsg('');
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setErrorMsg('Video calls require camera access in a modern browser.');
+        return;
+      }
+      try {
+        // Stop existing tracks if switching cameras
+        if (rawMediaStreamRef.current) {
+          rawMediaStreamRef.current.getTracks().forEach((t) => t.stop());
+          rawMediaStreamRef.current = null;
+        }
+        const cfg = RETRO_CAM_PRESETS[presetRef.current];
+        let rawStream: MediaStream;
+        try {
+          rawStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: nextFacing },
+              width: { ideal: 320, max: 640 },
+              height: { ideal: 240, max: 480 },
+              frameRate: { ideal: cfg.fps, max: 15 },
+            },
+            audio: true,
+          });
+        } catch {
+          // Fallback to video-only if microphone isn't available or denied
+          rawStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: nextFacing },
+              width: { ideal: 320, max: 640 },
+              height: { ideal: 240, max: 480 },
+              frameRate: { ideal: cfg.fps, max: 15 },
+            },
+            audio: false,
+          });
+        }
+
+        rawStream.getAudioTracks().forEach((t) => {
+          t.enabled = wantAudio;
+        });
+        rawMediaStreamRef.current = rawStream;
+
+        const videoEl = hiddenVideoRef.current;
+        if (videoEl) {
+          videoEl.srcObject = rawStream;
+          await videoEl.play().catch(() => {});
+        }
+
+        startRetroCanvasLoop(presetRef.current);
+        const canvas = localCanvasRef.current;
+        const captured =
+          canvas && typeof canvas.captureStream === 'function'
+            ? canvas.captureStream(cfg.fps)
+            : rawStream;
+        rawStream.getAudioTracks().forEach((at) => {
+          if (!captured.getAudioTracks().some((t) => t.id === at.id)) {
+            captured.addTrack(at);
+          }
+        });
+        retroStreamRef.current = captured;
+        setBroadcasting(true);
+        setStatusLabel(partnerSession?.active ? `Connecting to ${partnerName}...` : `Waiting for ${partnerName}...`);
+
+        await setDoc(doc(db, 'conversations', conversationId, 'webcamSessions', myUid), {
+          uid: myUid,
+          displayName: Array.from(myDisplayName || 'YaPoo Member').slice(0, 60).join(''),
+          preset: presetRef.current,
+          hasAudio: wantAudio,
+          active: true,
+          updatedAt: serverTimestamp(),
+        });
+
+        if (partnerUid && partnerSession?.active) {
+          await startOfferToPartner();
+        }
+      } catch {
+        setErrorMsg('Please allow camera access to start your video call.');
+      }
+    },
+    [
+      conversationId,
+      myDisplayName,
+      myUid,
+      partnerName,
+      partnerSession?.active,
+      partnerUid,
+      startOfferToPartner,
+      startRetroCanvasLoop,
+    ]
+  );
+
+  // Auto-connect to watch partner's live video if they are already broadcasting when opening the modal
+  useEffect(() => {
+    if (partnerUid && partnerSession?.active && !autoConnectedRef.current && !broadcasting && !hasRemoteVideo) {
+      autoConnectedRef.current = true;
+      void startOfferToPartner();
     }
-    try {
-      const cfg = RETRO_CAM_PRESETS[preset];
-      const rawStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 320, max: 640 },
-          height: { ideal: 240, max: 480 },
-          frameRate: { ideal: cfg.fps, max: 15 },
-        },
-        audio: audioEnabled,
-      });
-      rawMediaStreamRef.current = rawStream;
-
-      const videoEl = hiddenVideoRef.current;
-      if (videoEl) {
-        videoEl.srcObject = rawStream;
-        await videoEl.play().catch(() => {});
-      }
-
-      startRetroCanvasLoop(preset);
-      const canvas = localCanvasRef.current;
-      const captured = canvas && typeof canvas.captureStream === 'function'
-        ? canvas.captureStream(cfg.fps)
-        : rawStream;
-      if (audioEnabled) {
-        rawStream.getAudioTracks().forEach((at) => captured.addTrack(at));
-      }
-      retroStreamRef.current = captured;
-      setBroadcasting(true);
-      setConnectionState(
-        partnerUid
-          ? `Broadcasting Retro Cam (${cfg.width}×${cfg.height} · ${cfg.fps} fps)`
-          : `Solo Retro Cam Preview (${cfg.width}×${cfg.height} · ${cfg.fps} fps)`
-      );
-
-      await setDoc(doc(db, 'conversations', conversationId, 'webcamSessions', myUid), {
-        uid: myUid,
-        displayName: Array.from(myDisplayName || 'YaPoo Member').slice(0, 60).join(''),
-        preset,
-        hasAudio: audioEnabled,
-        active: true,
-        updatedAt: serverTimestamp(),
-      });
-
-      if (partnerUid && partnerSession?.active) {
-        await startOfferToPartner();
-      }
-    } catch {
-      setErrorMsg(
-        'Camera permission was denied or no webcam was found on this device.'
-      );
-    }
-  };
-
-  const handleWatchPartnerCam = async () => {
-    if (!partnerUid || !partnerSession?.active) return;
-    setErrorMsg('');
-    setWatchingRemote(true);
-    await startOfferToPartner();
-  };
+  }, [partnerUid, partnerSession?.active, broadcasting, hasRemoteVideo, startOfferToPartner]);
 
   const handleToggleAudio = () => {
     const next = !audioEnabled;
@@ -406,6 +426,14 @@ export function RetroWebcamModal({
         active: true,
         updatedAt: serverTimestamp(),
       }).catch(() => {});
+    }
+  };
+
+  const handleFlipCamera = () => {
+    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    setFacingMode(nextFacing);
+    if (broadcasting) {
+      void startCameraStream(nextFacing, audioEnabled);
     }
   };
 
@@ -433,7 +461,7 @@ export function RetroWebcamModal({
     try {
       const payload = encodeRetroCanvasSnapshot(
         localCanvasRef.current,
-        `Retro YaPoo! Cam (${RETRO_CAM_PRESETS[preset].label})`
+        `RetroCam photo`
       );
       await onSendSnapshot(payload);
     } finally {
@@ -487,8 +515,7 @@ export function RetroWebcamModal({
               }
             } else if (sig.kind === 'bye') {
               closePeerConnection();
-              setWatchingRemote(false);
-              setConnectionState(`${partnerName} stopped broadcasting`);
+              setStatusLabel(`${partnerName} left the video call`);
             }
           } catch {
             // Ignore stale or malformed SDP
@@ -524,22 +551,25 @@ export function RetroWebcamModal({
   }, [stopBroadcast]);
 
   const activeCfg = RETRO_CAM_PRESETS[preset];
+  const bothActive = broadcasting && hasRemoteVideo;
+  const showLocalAsMain = !hasRemoteVideo || (bothActive && swapMainView);
 
   return (
     <div
-      className="modal-backdrop"
+      className="modal-backdrop webcam-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label="YaPoo! RetroCam"
+      aria-label="YaPoo! Video Call"
     >
       <div className="modal-card webcam-modal-card">
-        {/* Classic Glossy YaPoo! RetroCam Titlebar */}
+        {/* Clean Header */}
         <div className="webcam-titlebar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <span className={`webcam-led ${broadcasting || hasRemoteVideo ? 'live' : ''}`} />
-            <span className="webcam-title-text">
-              YaPoo! RetroCam — {partnerUid ? partnerName : 'Retro Preview'}
-            </span>
+            <div style={{ minWidth: 0 }}>
+              <div className="webcam-title-text">{partnerName}</div>
+              <div className="webcam-header-sub">{statusLabel}</div>
+            </div>
           </div>
           <button
             type="button"
@@ -547,172 +577,166 @@ export function RetroWebcamModal({
             onClick={() => {
               void stopBroadcast(true).finally(onClose);
             }}
-            aria-label="Close Webcam"
+            aria-label="Close Video Call"
           >
-            <X size={15} />
+            <X size={16} />
           </button>
         </div>
 
         {/* Hidden raw camera capture video element */}
         <video ref={hiddenVideoRef} muted playsInline style={{ display: 'none' }} />
 
-        {/* Dual Retro Screens */}
-        <div className={`webcam-stage ${partnerUid ? 'two-up' : 'single'}`}>
-          {partnerUid && (
-            <div className="webcam-screen-box">
-              <div className="webcam-screen-label">
-                <span>{partnerName}</span>
-                {partnerSession?.active ? (
-                  <span className="webcam-live-pill">LIVE</span>
-                ) : (
-                  <span className="webcam-idle-pill">OFFLINE</span>
-                )}
-              </div>
-              <div className={`webcam-viewport ${crtOverlay ? 'crt-scanlines' : ''}`}>
-                <video
-                  ref={remoteVideoRef}
-                  autoPlay
-                  playsInline
-                  className="webcam-remote-video"
-                  style={{ display: hasRemoteVideo ? 'block' : 'none' }}
-                />
-                {!hasRemoteVideo && (
-                  <div className="webcam-placeholder">
-                    <Video size={26} color="#a78bfa" />
-                    <p style={{ margin: '6px 0 0', fontSize: '0.78rem' }}>
-                      {partnerSession?.active
-                        ? `${partnerName} is broadcasting (${RETRO_CAM_PRESETS[partnerSession.preset]?.sublabel || 'Retro Cam'})`
-                        : `Waiting for ${partnerName} to start their webcam...`}
-                    </p>
-                    {partnerSession?.active && !watchingRemote && (
-                      <button
-                        type="button"
-                        className="primary-btn"
-                        style={{ marginTop: 10, padding: '6px 12px', fontSize: '0.76rem' }}
-                        onClick={handleWatchPartnerCam}
-                        id="watch-partner-cam-btn"
-                      >
-                        <Eye size={13} /> View Friend&apos;s Cam
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
+        {/* Single Clean Video Stage with Picture-in-Picture Self-View */}
+        <div className={`webcam-single-stage ${activeCfg.scanlines ? 'crt-scanlines' : ''}`}>
+          {/* Remote friend video */}
+          <video
+            ref={remoteVideoRef}
+            autoPlay
+            playsInline
+            onClick={() => {
+              if (bothActive && showLocalAsMain) setSwapMainView(false);
+            }}
+            className={
+              hasRemoteVideo
+                ? showLocalAsMain
+                  ? 'webcam-pip-feed'
+                  : 'webcam-main-feed'
+                : 'webcam-hidden-feed'
+            }
+          />
+
+          {/* Local retro camera canvas */}
+          <canvas
+            ref={localCanvasRef}
+            onClick={() => {
+              if (bothActive && !showLocalAsMain) setSwapMainView(true);
+            }}
+            className={`${
+              broadcasting
+                ? showLocalAsMain
+                  ? 'webcam-main-feed'
+                  : 'webcam-pip-feed'
+                : 'webcam-hidden-feed'
+            } ${activeCfg.pixelated ? 'pixelated' : ''}`}
+          />
+
+          {/* Subtle status badge when waiting for friend */}
+          {broadcasting && !hasRemoteVideo && (
+            <div className="webcam-floating-pill">
+              Waiting for {partnerName} to join...
             </div>
           )}
 
-          <div className="webcam-screen-box">
-            <div className="webcam-screen-label">
-              <span>My RetroCam ({activeCfg.width}×{activeCfg.height})</span>
-              {broadcasting ? (
-                <span className="webcam-live-pill">ON AIR</span>
-              ) : (
-                <span className="webcam-idle-pill">STANDBY</span>
-              )}
+          {/* Friendly Empty State before camera starts */}
+          {!broadcasting && !hasRemoteVideo && (
+            <div className="webcam-placeholder">
+              <div className="webcam-placeholder-icon">
+                <Video size={28} color="#ffffff" />
+              </div>
+              <h4 style={{ margin: '10px 0 4px', color: '#ffffff', fontSize: '1rem' }}>
+                {partnerSession?.active
+                  ? `${partnerName} is live!`
+                  : `Retro Video Call with ${partnerName}`}
+              </h4>
+              <p style={{ margin: 0, fontSize: '0.8rem', color: '#d8c8f6', maxWidth: 260 }}>
+                {partnerSession?.active
+                  ? 'Connecting to their camera. Tap Start Camera below to share yours too.'
+                  : 'Classic low-res throwback video sent directly between your devices.'}
+              </p>
             </div>
-            <div className={`webcam-viewport ${crtOverlay ? 'crt-scanlines' : ''}`}>
-              <canvas
-                ref={localCanvasRef}
-                className={`webcam-local-canvas ${activeCfg.pixelated ? 'pixelated' : ''}`}
-                style={{ display: broadcasting ? 'block' : 'none' }}
-              />
-              {!broadcasting && (
-                <div className="webcam-placeholder">
-                  <Radio size={26} color="#a78bfa" />
-                  <p style={{ margin: '6px 0 0', fontSize: '0.78rem' }}>
-                    Authentic low-res early-2000s webcam ({activeCfg.sublabel})
-                  </p>
-                </div>
-              )}
-            </div>
-          </div>
+          )}
         </div>
 
-        {/* Retro Quality Preset Selector */}
-        <div className="webcam-preset-bar">
-          {(Object.keys(RETRO_CAM_PRESETS) as RetroCamPreset[]).map((key) => {
-            const cfg = RETRO_CAM_PRESETS[key];
-            return (
-              <button
-                key={key}
-                type="button"
-                className={`webcam-preset-btn ${preset === key ? 'active' : ''}`}
-                onClick={() => handleChangePreset(key)}
-              >
-                <strong>{cfg.label}</strong>
-                <span>{cfg.sublabel}</span>
-              </button>
-            );
-          })}
+        {/* Simple 3-Option Retro Look Switcher */}
+        <div className="webcam-look-bar" role="group" aria-label="Retro video look">
+          {(Object.keys(RETRO_CAM_PRESETS) as RetroCamPreset[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              className={`webcam-look-chip ${preset === key ? 'active' : ''}`}
+              onClick={() => handleChangePreset(key)}
+            >
+              {RETRO_CAM_PRESETS[key].label}
+            </button>
+          ))}
         </div>
 
         {errorMsg && (
-          <p role="alert" style={{ margin: '8px 0 0', fontSize: '0.78rem', color: 'var(--buzz)' }}>
+          <p
+            role="alert"
+            style={{
+              margin: '0 14px 8px',
+              fontSize: '0.78rem',
+              color: 'var(--buzz)',
+              textAlign: 'center',
+            }}
+          >
             {errorMsg}
           </p>
         )}
 
-        {/* Controls Footer */}
-        <div className="webcam-controls-bar">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-            {!broadcasting ? (
-              <button
-                type="button"
-                className="primary-btn"
-                onClick={handleStartBroadcast}
-                id="start-retro-webcam-btn"
-              >
-                <Video size={14} /> Start My Webcam
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="buzz-btn"
-                onClick={() => void stopBroadcast(true)}
-                id="stop-retro-webcam-btn"
-              >
-                <PhoneOff size={14} /> Stop Cam
-              </button>
-            )}
-
+        {/* Simple, Thumb-Friendly Call Controls */}
+        <div className="webcam-controls-dock">
+          {!broadcasting ? (
             <button
               type="button"
-              className="ghost-btn"
-              onClick={handleToggleAudio}
-              title={audioEnabled ? 'Mute mic' : 'Enable mic audio'}
+              className="webcam-call-cta start"
+              onClick={() => void startCameraStream(facingMode, audioEnabled)}
+              id="start-retro-webcam-btn"
             >
-              {audioEnabled ? <Mic size={14} /> : <MicOff size={14} />}
-              {audioEnabled ? 'Mic On' : 'Silent Cam'}
+              <Video size={18} />
+              <span>Start Camera</span>
             </button>
-
+          ) : (
             <button
               type="button"
-              className="ghost-btn"
-              onClick={() => setCrtOverlay((v) => !v)}
-              title="Toggle classic CRT scanline filter"
+              className="webcam-call-cta stop"
+              onClick={() => void stopBroadcast(true)}
+              id="stop-retro-webcam-btn"
             >
-              <Sparkles size={14} />
-              {crtOverlay ? 'CRT On' : 'CRT Off'}
+              <PhoneOff size={18} />
+              <span>End</span>
             </button>
+          )}
 
-            {broadcasting && canSendSnapshot && (
-              <button
-                type="button"
-                className="ghost-btn"
-                onClick={handleSnapToChat}
-                disabled={snapping}
-                title="Capture a retro low-res snapshot and send encrypted to chat"
-                id="webcam-snapshot-btn"
-              >
-                <Camera size={14} />
-                {snapping ? 'Sending...' : 'Snap to Chat'}
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            className={`webcam-circle-btn ${!audioEnabled ? 'muted' : ''}`}
+            onClick={handleToggleAudio}
+            title={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+            aria-label={audioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+          >
+            {audioEnabled ? <Mic size={18} /> : <MicOff size={18} />}
+            <span>{audioEnabled ? 'Mic' : 'Muted'}</span>
+          </button>
 
-          <span className="webcam-status-text">
-            {broadcasting ? <Video size={12} /> : <VideoOff size={12} />} {connectionState}
-          </span>
+          {broadcasting && (
+            <button
+              type="button"
+              className="webcam-circle-btn"
+              onClick={handleFlipCamera}
+              title="Flip front/back camera"
+              aria-label="Flip camera"
+            >
+              <SwitchCamera size={18} />
+              <span>Flip</span>
+            </button>
+          )}
+
+          {broadcasting && canSendSnapshot && (
+            <button
+              type="button"
+              className="webcam-circle-btn"
+              onClick={handleSnapToChat}
+              disabled={snapping}
+              title="Send a retro snapshot to chat"
+              aria-label="Send snapshot to chat"
+              id="webcam-snapshot-btn"
+            >
+              <Camera size={18} />
+              <span>{snapping ? '...' : 'Snap'}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

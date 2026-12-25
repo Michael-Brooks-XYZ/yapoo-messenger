@@ -2,7 +2,7 @@
   "entities": {
     "UserProfile": {
       "title": "User Profile",
-      "description": "Private profile and presence state readable only by self, accepted friends, or pending friend request counterparts (never listable).",
+      "description": "Private profile and presence state readable only by self, mutually accepted friends, or active DM counterparts (never listable).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -11,10 +11,11 @@
         "photoURL": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "maxLength": 20 },
         "statusMessage": { "type": "string", "maxLength": 140 },
+        "inviteCode": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
         "lastSeenAt": { "type": "string" },
         "createdAt": { "type": "string" }
       },
-      "required": ["uid", "displayName", "handle", "status", "statusMessage", "lastSeenAt", "createdAt"]
+      "required": ["uid", "displayName", "handle", "photoURL", "status", "statusMessage", "lastSeenAt", "createdAt"]
     },
     "HandleLookup": {
       "title": "Exact Handle Lookup",
@@ -213,20 +214,43 @@
         "createdAt": { "type": "string" }
       },
       "required": ["fromUid", "toUid", "kind", "payload", "createdAt"]
+    },
+    "Invitation": {
+      "title": "Member Invitation",
+      "description": "Single-use invite link/code sent via email, text message, or direct link required for new users to join and automatically initiate friend/encryption confirmation back to the inviter.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "inviterUid": { "type": "string", "maxLength": 128 },
+        "inviterName": { "type": "string", "maxLength": 60 },
+        "inviterHandle": { "type": "string", "maxLength": 32, "pattern": "^[a-z0-9._-]+$" },
+        "inviterPhotoURL": { "type": "string", "maxLength": 500 },
+        "inviterCode": { "type": "string", "maxLength": 19, "pattern": "^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$" },
+        "channel": { "type": "string", "maxLength": 10 },
+        "recipientHint": { "type": "string", "maxLength": 80 },
+        "group": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 140 },
+        "status": { "type": "string", "maxLength": 12 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string" },
+        "claimedAt": { "type": ["string", "null"] }
+      },
+      "required": ["code", "inviterUid", "inviterName", "inviterHandle", "inviterPhotoURL", "inviterCode", "channel", "recipientHint", "group", "note", "status", "claimedByUid", "createdAt", "claimedAt"]
     }
   },
   "firestore": {
-    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable only by self, mutually accepted friends, or active DM counterparts." },
+    "/profiles/{uid}": { "schema": "UserProfile", "description": "Non-listable member profile readable only by self, mutually accepted friends, or active DM counterparts; creating a new profile requires atomically claiming a pending invitation." },
+    "/invitations/{inviteCode}": { "schema": "Invitation", "description": "Single-use invitations sent by existing members via email, text message, or link (listable only by inviter; get restricted to pending invites, inviter, or claimer; recipientHint is masked so no raw email/phone PII is stored)." },
     "/handleDirectory/{handle}": { "schema": "HandleLookup", "description": "Non-listable exact @handle -> UID lookup for private DMs and friend requests." },
     "/userKeys/{uid}": { "schema": "UserKeyBundle", "description": "Non-listable public ML-KEM-768 + ECDH P-256 identity keys." },
-    "/friendRequests/{reqId}": { "schema": "FriendRequest", "description": "Pending friend requests with E2EE fingerprints." },
-    "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, E2EE-verified friend list entries (including custom nicknames and groups)." },
+    "/friendRequests/{reqId}": { "schema": "FriendRequest", "description": "Pending friend requests with safety verification codes." },
+    "/buddies/{buddyId}": { "schema": "BuddyEntry", "description": "Accepted, verified friend list entries (including custom nicknames and groups)." },
     "/mutes/{muteId}": { "schema": "ModerationEntry", "description": "Owner-private muted user entries." },
     "/blocks/{blockId}": { "schema": "ModerationEntry", "description": "Owner-private blocked user entries enforced server-side." },
-    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and 1:1 direct messages (DM-first supported; non-blocked participants only)." },
+    "/conversations/{conversationId}": { "schema": "Conversation", "description": "Chat rooms and 1:1 direct messages (DM-first supported; registered non-blocked participants only)." },
     "/conversations/{conversationId}/keyBoxes/{recipientUid}": { "schema": "ConversationKeyBox", "description": "Hybrid PQ wrapped conversation keys." },
     "/conversations/{conversationId}/keyRequests/{uid}": { "schema": "ConversationKeyRequest", "description": "Pending conversation key requests." },
-    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory PQ-E2EE text messages, P2P media metadata cards (zero media bytes), and BUZZ!!! alerts." },
+    "/conversations/{conversationId}/messages/{messageId}": { "schema": "Message", "description": "Mandatory encrypted text messages, P2P media metadata cards (zero media bytes), and BUZZ!!! alerts." },
     "/conversations/{conversationId}/typing/{uid}": { "schema": "TypingIndicator", "description": "Real-time typing presence." },
     "/conversations/{conversationId}/webcamSessions/{uid}": { "schema": "WebcamSession", "description": "Live peer-to-peer YaPoo RetroCam broadcast presence." },
     "/conversations/{conversationId}/rtcSignals/{signalId}": { "schema": "RtcSignal", "description": "Ephemeral WebRTC SDP/ICE signaling deleted immediately after handshake." },

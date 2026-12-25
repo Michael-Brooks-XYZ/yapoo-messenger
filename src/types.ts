@@ -15,8 +15,29 @@ export interface UserProfile {
   photoURL: string;
   status: PresenceStatus;
   statusMessage: string;
+  inviteCode?: string;
   lastSeenAt: Timestamp | null;
   createdAt: Timestamp | null;
+}
+
+export type InviteChannel = 'email' | 'sms' | 'link';
+
+export interface Invitation {
+  id: string;
+  code: string;
+  inviterUid: string;
+  inviterName: string;
+  inviterHandle: string;
+  inviterPhotoURL: string;
+  inviterCode: string;
+  channel: InviteChannel;
+  recipientHint: string;
+  group: string;
+  note: string;
+  status: 'pending' | 'claimed';
+  claimedByUid: string;
+  createdAt: Timestamp | null;
+  claimedAt: Timestamp | null;
 }
 
 export interface HandleLookup {
