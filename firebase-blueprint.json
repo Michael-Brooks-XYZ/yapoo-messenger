@@ -77,12 +77,13 @@
     },
     "ModerationEntry": {
       "title": "Mute or Block Entry",
-      "description": "Owner-private mute or block record targeting another user UID.",
+      "description": "Owner-private mute (optional scope: chat, webcam, or all) or block record targeting another user UID.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128 },
         "targetUid": { "type": "string", "maxLength": 128 },
         "targetName": { "type": "string", "maxLength": 60 },
+        "scope": { "type": "string", "maxLength": 10 },
         "createdAt": { "type": "string" }
       },
       "required": ["ownerId", "targetUid", "targetName", "createdAt"]

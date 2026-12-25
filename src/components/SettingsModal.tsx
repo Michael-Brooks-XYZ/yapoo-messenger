@@ -35,7 +35,7 @@ import {
   type NotificationSettings,
 } from '../notifications';
 import { PQ_ALGORITHM, type StoredDeviceIdentity } from '../crypto/pqe2ee';
-import type { BlockEntry, MuteEntry } from '../types';
+import { getMuteScope, type BlockEntry, type MuteEntry, type MuteScope } from '../types';
 
 export type SettingsTab = 'sounds' | 'notifications' | 'motion' | 'security' | 'privacy';
 
@@ -66,7 +66,7 @@ interface SettingsModalProps {
   onExportKeyBackup: () => void;
   onImportKeyBackup: (jsonText: string) => Promise<void>;
   onRotateKeys: () => Promise<void>;
-  onUnmuteUser: (targetUid: string) => Promise<void>;
+  onSetMuteScope: (targetUid: string, targetName: string, scope: MuteScope | null) => Promise<void>;
   onUnblockUser: (targetUid: string) => Promise<void>;
   onClose: () => void;
 }
@@ -93,7 +93,7 @@ export function SettingsModal({
   onExportKeyBackup,
   onImportKeyBackup,
   onRotateKeys,
-  onUnmuteUser,
+  onSetMuteScope,
   onUnblockUser,
   onClose,
 }: SettingsModalProps) {
@@ -846,29 +846,46 @@ export function SettingsModal({
           <div className="settings-panel">
             <div className="fingerprint-box">
               <div className="settings-row-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <BellOff size={14} color="var(--brand)" /> Muted Users ({mutes.length})
+                <BellOff size={14} color="var(--brand)" /> Muted Friends ({mutes.length})
               </div>
               <div className="settings-row-sub" style={{ marginBottom: 8 }}>
-                Muted users will not trigger push notifications, message chimes, custom MP3s, vibration, or BUZZ!! screen shakes.
+                Mute a friend from Chat alerts, Video Calls, or All notifications.
               </div>
               {mutes.length === 0 ? (
                 <div className="empty-group-hint" style={{ paddingLeft: 0 }}>
-                  No muted users.
+                  No muted friends.
                 </div>
               ) : (
                 <div className="directory-list">
-                  {mutes.map((entry) => (
-                    <div key={entry.id} className="directory-row">
-                      <span className="item-title">{entry.targetName}</span>
-                      <button
-                        type="button"
-                        className="ghost-btn"
-                        onClick={() => onUnmuteUser(entry.targetUid)}
-                      >
-                        Unmute
-                      </button>
-                    </div>
-                  ))}
+                  {mutes.map((entry) => {
+                    const currentScope = getMuteScope(entry);
+                    return (
+                      <div key={entry.id} className="directory-row" style={{ flexWrap: 'wrap' }}>
+                        <span className="item-title">{entry.targetName}</span>
+                        <div className="mute-scope-chips">
+                          {(
+                            [
+                              { id: 'chat', label: 'Chat' },
+                              { id: 'webcam', label: 'Video' },
+                              { id: 'all', label: 'All' },
+                              { id: null, label: 'Unmute' },
+                            ] as { id: MuteScope | null; label: string }[]
+                          ).map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              className={`mute-chip ${currentScope === opt.id ? 'active' : ''}`}
+                              onClick={() =>
+                                void onSetMuteScope(entry.targetUid, entry.targetName, opt.id)
+                              }
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

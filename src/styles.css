@@ -2590,7 +2590,7 @@ html.keyboard-open .composer-area {
   background: #140f1f;
 }
 
-/* YaPoo! Retro Video Call Modal */
+/* YaPoo! Retro Video Call Modal + Persistent Minimized Floating Dock */
 .webcam-live-btn {
   background: #fef2f2 !important;
   border-color: #fca5a5 !important;
@@ -2602,8 +2602,17 @@ html.keyboard-open .composer-area {
   padding: 12px;
 }
 
+.webcam-floating-shell {
+  position: fixed;
+  right: 14px;
+  bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+  z-index: 65;
+  width: 196px;
+  pointer-events: auto;
+}
+
 .webcam-modal-card {
-  width: min(460px, 100%);
+  width: min(560px, 100%);
   padding: 0;
   overflow: hidden;
   border: 1.5px solid #4c1d95;
@@ -2613,34 +2622,48 @@ html.keyboard-open .composer-area {
   flex-direction: column;
 }
 
+.webcam-modal-card.minimized {
+  width: 100%;
+  border-radius: 16px;
+  box-shadow: 0 12px 30px rgba(23, 16, 36, 0.45);
+}
+
 .webcam-titlebar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 11px 14px;
+  gap: 8px;
+  padding: 10px 12px;
   background: linear-gradient(180deg, #6d28d9 0%, #521ea8 100%);
   color: #ffffff;
   flex-shrink: 0;
 }
 
+.webcam-modal-card.minimized .webcam-titlebar {
+  padding: 7px 9px;
+}
+
 .webcam-title-text {
-  font-size: 0.92rem;
+  font-size: 0.88rem;
   font-weight: 800;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.webcam-modal-card.minimized .webcam-title-text {
+  font-size: 0.76rem;
+}
+
 .webcam-header-sub {
-  font-size: 0.72rem;
-  color: rgba(255, 255, 255, 0.8);
+  font-size: 0.71rem;
+  color: rgba(255, 255, 255, 0.82);
   font-weight: 500;
 }
 
 .webcam-led {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 999px;
   background: #94a3b8;
   flex-shrink: 0;
@@ -2655,70 +2678,150 @@ html.keyboard-open .composer-area {
   border: 1px solid rgba(255, 255, 255, 0.28);
   background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
-  border-radius: 9px;
-  width: 32px;
-  height: 32px;
+  border-radius: 8px;
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
 }
 
-.webcam-single-stage {
+.webcam-modal-card.minimized .webcam-close-btn {
+  width: 24px;
+  height: 24px;
+}
+
+/* Dual-Camera Video Stage */
+.webcam-video-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
-  max-height: 55dvh;
   background: radial-gradient(circle at center, #2a1b46 0%, #120b1f 100%);
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
 }
 
-.webcam-single-stage.crt-scanlines::after {
+.webcam-video-stage.is-focus {
+  aspect-ratio: 4 / 3;
+  max-height: 55dvh;
+}
+
+.webcam-video-stage.is-split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 6px;
+  background: #120b1f;
+}
+
+@media (max-width: 540px) {
+  .webcam-video-stage.is-split {
+    grid-template-columns: 1fr;
+    max-height: 58dvh;
+  }
+}
+
+.webcam-video-stage.is-minimized {
+  aspect-ratio: 4 / 3;
+  cursor: pointer;
+}
+
+.webcam-video-stage.crt-scanlines::after {
   content: '';
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 3;
+  z-index: 4;
   background: repeating-linear-gradient(
     to bottom,
     rgba(255, 255, 255, 0) 0px,
     rgba(255, 255, 255, 0) 2px,
-    rgba(10, 6, 20, 0.16) 3px
+    rgba(10, 6, 20, 0.15) 3px
   );
 }
 
-.webcam-main-feed {
+.webcam-feed-tile {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  aspect-ratio: 4 / 3;
+  background: #1a112b;
+  overflow: hidden;
+}
+
+.webcam-video-stage.is-split .webcam-feed-tile {
+  border-radius: 10px;
+  border: 1.5px solid rgba(196, 181, 253, 0.35);
+}
+
+.webcam-feed-tile.inactive {
+  display: none;
+}
+
+.webcam-feed-tile.local-tile.as-pip {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  width: 31%;
+  max-width: 126px;
+  height: auto;
+  border-radius: 10px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  z-index: 6;
+}
+
+.webcam-video-stage.is-minimized .webcam-feed-tile.local-tile.as-pip {
+  width: 36%;
+  bottom: 6px;
+  right: 6px;
+  border-radius: 7px;
+  border-width: 1.5px;
+}
+
+.webcam-feed-media {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
 
-.webcam-pip-feed {
+.webcam-feed-media.pixelated {
+  image-rendering: pixelated;
+}
+
+.webcam-tile-tag {
+  position: absolute;
+  left: 7px;
+  top: 7px;
+  z-index: 5;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(15, 10, 26, 0.68);
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.webcam-audio-tap-pill {
   position: absolute;
   bottom: 12px;
-  right: 12px;
-  width: 30%;
-  max-width: 124px;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
-  border-radius: 10px;
-  border: 2px solid rgba(255, 255, 255, 0.82);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-  z-index: 5;
-  cursor: pointer;
-}
-
-.webcam-hidden-feed {
-  display: none;
-}
-
-.webcam-main-feed.pixelated,
-.webcam-pip-feed.pixelated {
-  image-rendering: pixelated;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 8;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(124, 58, 237, 0.92);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 800;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
 }
 
 .webcam-floating-pill {
@@ -2729,11 +2832,14 @@ html.keyboard-open .composer-area {
   z-index: 5;
   padding: 5px 12px;
   border-radius: var(--radius-pill);
-  background: rgba(15, 10, 26, 0.72);
+  background: rgba(15, 10, 26, 0.74);
   color: #f3e8ff;
-  font-size: 0.74rem;
+  font-size: 0.73rem;
   font-weight: 700;
   white-space: nowrap;
+  max-width: calc(100% - 20px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   backdrop-filter: blur(4px);
 }
 
@@ -2747,14 +2853,46 @@ html.keyboard-open .composer-area {
 }
 
 .webcam-placeholder-icon {
-  width: 56px;
-  height: 56px;
+  width: 54px;
+  height: 54px;
   border-radius: 50%;
   background: rgba(139, 92, 246, 0.35);
   border: 1px solid rgba(196, 181, 253, 0.45);
   display: flex;
   align-items: center;
   justify-content: center;
+}
+
+.webcam-mini-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  gap: 6px;
+  padding: 7px 8px;
+  background: #171024;
+}
+
+.webcam-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+
+.webcam-mini-btn.muted {
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+}
+
+.webcam-mini-btn.end {
+  background: #dc2626;
+  border-color: #ef4444;
+  color: #ffffff;
 }
 
 .webcam-look-bar {
@@ -2786,8 +2924,8 @@ html.keyboard-open .composer-area {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
-  padding: 12px 14px calc(14px + env(safe-area-inset-bottom, 0px));
+  gap: 8px;
+  padding: 10px 12px calc(13px + env(safe-area-inset-bottom, 0px));
   background: #171024;
   flex-wrap: wrap;
 }
@@ -2796,13 +2934,13 @@ html.keyboard-open .composer-area {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 22px;
+  gap: 7px;
+  height: 44px;
+  padding: 0 20px;
   border: none;
   border-radius: var(--radius-pill);
   color: #ffffff;
-  font-size: 0.88rem;
+  font-size: 0.86rem;
   font-weight: 800;
   transition: filter 0.14s ease, transform 0.12s ease;
 }
@@ -2827,14 +2965,14 @@ html.keyboard-open .composer-area {
   align-items: center;
   justify-content: center;
   gap: 2px;
-  min-width: 54px;
-  height: 46px;
-  padding: 0 10px;
-  border-radius: 14px;
+  min-width: 52px;
+  height: 44px;
+  padding: 0 9px;
+  border-radius: 13px;
   border: 1px solid rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
-  font-size: 0.66rem;
+  font-size: 0.65rem;
   font-weight: 700;
   transition: background 0.14s ease, transform 0.12s ease;
 }
@@ -2851,6 +2989,192 @@ html.keyboard-open .composer-area {
 
 .webcam-circle-btn:active:not(:disabled) {
   transform: scale(0.95);
+}
+
+/* Incoming Video Call Ringing Banner */
+.incoming-call-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 9px 14px;
+  background: linear-gradient(90deg, #1e1b4b 0%, #4c1d95 100%);
+  color: #ffffff;
+  font-size: 0.82rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+  flex-shrink: 0;
+  z-index: 25;
+}
+
+.incoming-call-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.incoming-call-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #4ade80;
+  box-shadow: 0 0 10px #4ade80;
+}
+
+.incoming-call-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.incoming-call-accept-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 12px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: #16a34a;
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 800;
+}
+
+.incoming-call-decline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: var(--radius-pill);
+  background: rgba(220, 38, 38, 0.85);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+/* Graceful App Update Banner */
+.app-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 14px;
+  background: linear-gradient(90deg, #eff6ff 0%, #f5f3ff 100%);
+  border-bottom: 1px solid var(--border-strong);
+  color: var(--brand-deep);
+  font-size: 0.8rem;
+  font-weight: 600;
+  flex-shrink: 0;
+  z-index: 24;
+}
+
+.app-update-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.app-update-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Away / Busy Message Banner & Quick Presets */
+.away-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: #fffbeb;
+  border-bottom: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  flex-shrink: 0;
+}
+
+.away-banner-pill {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 0.68rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.away-banner-text {
+  min-width: 0;
+}
+
+.away-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.away-preset-chip {
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface-tint);
+  color: var(--brand-deep);
+  font-size: 0.7rem;
+  font-weight: 700;
+  transition: background 0.12s ease;
+}
+
+.away-preset-chip:hover {
+  background: var(--brand-soft);
+}
+
+/* Granular Mute Scope Chips */
+.chat-menu-mute-box {
+  padding: 6px 8px 8px;
+}
+
+.chat-menu-mute-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.mute-scope-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mute-chip {
+  padding: 4px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 0.71rem;
+  font-weight: 700;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.mute-chip:hover {
+  background: var(--surface-tint);
+  color: var(--text-primary);
+}
+
+.mute-chip.active {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #ffffff;
 }
 
 /* Email / Text Invite UI */

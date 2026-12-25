@@ -29,6 +29,8 @@ import type { P2pConnectionStatus } from '../p2pMedia';
 import {
   STATUS_META,
   formatShortTime,
+  isAwayStatus,
+  isMutedForChat,
   isProfileOnline,
   resolveFriendDisplay,
   type BuddyEntry,
@@ -36,6 +38,7 @@ import {
   type DecryptedChatMessage,
   type FriendRequest,
   type MediaPayload,
+  type MuteScope,
   type TypingUser,
   type UserProfile,
 } from '../types';
@@ -48,7 +51,7 @@ interface ChatStageProps {
   buddies: BuddyEntry[];
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
-  mutedUids: Set<string>;
+  muteScopesMap: Map<string, MuteScope>;
   blockedUids: Set<string>;
   openTabs: Conversation[];
   activeConversation: Conversation | null;
@@ -60,6 +63,7 @@ interface ChatStageProps {
   isSyncingKey: boolean;
   p2pStatus: P2pConnectionStatus;
   partnerWebcamActive: boolean;
+  isActiveCallHere?: boolean;
   onSelectTab: (conversationId: string) => void;
   onCloseTab: (conversationId: string) => void;
   onMobileBack: () => void;
@@ -79,7 +83,7 @@ interface ChatStageProps {
   onSendFriendRequestByUid: (targetUid: string, targetName: string) => Promise<void>;
   onReviewFriendRequest: (req: FriendRequest) => void;
   onEditFriend: (entry: BuddyEntry, profile: UserProfile | null) => void;
-  onToggleMuteUser: (targetUid: string, targetName: string) => void;
+  onSetMuteScope: (targetUid: string, targetName: string, scope: MuteScope | null) => void;
   onBlockUser: (targetUid: string, targetName: string) => void;
   onOpenSecuritySettings: () => void;
   onOpenWebcam: () => void;
@@ -92,7 +96,7 @@ export function ChatStage({
   buddies,
   incomingRequests,
   outgoingRequests,
-  mutedUids,
+  muteScopesMap,
   blockedUids,
   openTabs,
   activeConversation,
@@ -104,6 +108,7 @@ export function ChatStage({
   isSyncingKey,
   p2pStatus,
   partnerWebcamActive,
+  isActiveCallHere = false,
   onSelectTab,
   onCloseTab,
   onMobileBack,
@@ -123,7 +128,7 @@ export function ChatStage({
   onSendFriendRequestByUid,
   onReviewFriendRequest,
   onEditFriend,
-  onToggleMuteUser,
+  onSetMuteScope,
   onBlockUser,
   onOpenSecuritySettings,
   onOpenWebcam,
@@ -458,7 +463,14 @@ export function ChatStage({
   const isDm = activeConversation.type === 'dm';
   const canDeleteRoom =
     activeConversation.type === 'room' && activeConversation.ownerId === myProfile?.uid;
-  const isDmPartnerMuted = Boolean(meta.partnerUid && mutedUids.has(meta.partnerUid));
+  const dmMuteScope = meta.partnerUid ? muteScopesMap.get(meta.partnerUid) || null : null;
+  const partnerIsAway = Boolean(
+    isDm && meta.partner && isProfileOnline(meta.partner) && isAwayStatus(meta.partner.status)
+  );
+  const partnerAwayText = partnerIsAway
+    ? (meta.partner?.statusMessage || '').trim() ||
+      `${STATUS_META[meta.partner!.status].label} right now`
+    : '';
 
   const incomingReqFromPartner = meta.partnerUid
     ? incomingRequests.find((r) => r.fromUid === meta.partnerUid) || null
@@ -579,7 +591,11 @@ export function ChatStage({
               </button>
             </div>
             <div className="chat-header-sub">
-              {partnerWebcamActive ? '📹 Video call live' : meta.subtitle}
+              {isActiveCallHere
+                ? '📹 In video call'
+                : partnerWebcamActive
+                  ? '📹 Video call live'
+                  : meta.subtitle}
             </div>
           </div>
         </div>
@@ -588,18 +604,26 @@ export function ChatStage({
           {isDm && meta.partnerUid && (
             <button
               type="button"
-              className={`header-icon-btn ${partnerWebcamActive ? 'webcam-live-btn' : ''}`}
+              className={`header-icon-btn ${
+                partnerWebcamActive || isActiveCallHere ? 'webcam-live-btn' : ''
+              }`}
               onClick={onOpenWebcam}
               title={
-                partnerWebcamActive
-                  ? `${meta.title}'s camera is live — tap to join!`
-                  : 'Start Retro Video Call'
+                isActiveCallHere
+                  ? 'Show active video call'
+                  : partnerWebcamActive
+                    ? `${meta.title}'s camera is live — tap to join!`
+                    : 'Start Retro Video Call'
               }
               aria-label="Video Call"
               id="dm-webcam-btn"
             >
               <Video size={17} />
-              {!isMobileLayout && <span>{partnerWebcamActive ? 'Live' : 'Video'}</span>}
+              {!isMobileLayout && (
+                <span>
+                  {isActiveCallHere ? 'In Call' : partnerWebcamActive ? 'Live' : 'Video'}
+                </span>
+              )}
             </button>
           )}
 
@@ -694,19 +718,32 @@ export function ChatStage({
                 {isDm && meta.partnerUid && (
                   <>
                     <div className="chat-menu-divider" />
-                    <button
-                      type="button"
-                      className="chat-menu-item"
-                      role="menuitem"
-                      onClick={() => {
-                        setShowHeaderMenu(false);
-                        onToggleMuteUser(meta.partnerUid!, meta.title);
-                      }}
-                      id="dm-mute-btn"
-                    >
-                      <BellOff size={15} color={isDmPartnerMuted ? 'var(--brand)' : undefined} />
-                      <span>{isDmPartnerMuted ? 'Unmute Alerts' : 'Mute Alerts'}</span>
-                    </button>
+                    <div className="chat-menu-mute-box">
+                      <div className="chat-menu-mute-label">
+                        <BellOff size={13} /> Mute {meta.title}
+                      </div>
+                      <div className="mute-scope-chips" role="group" aria-label="Mute options">
+                        {(
+                          [
+                            { id: null, label: 'Off' },
+                            { id: 'chat', label: 'Chat' },
+                            { id: 'webcam', label: 'Video' },
+                            { id: 'all', label: 'All' },
+                          ] as { id: MuteScope | null; label: string }[]
+                        ).map((opt) => (
+                          <button
+                            key={opt.label}
+                            type="button"
+                            className={`mute-chip ${dmMuteScope === opt.id ? 'active' : ''}`}
+                            onClick={() => {
+                              onSetMuteScope(meta.partnerUid!, meta.title, opt.id);
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                     <button
                       type="button"
                       className="chat-menu-item danger"
@@ -745,6 +782,18 @@ export function ChatStage({
           </div>
         </div>
       </header>
+
+      {/* Away / Busy Message Banner */}
+      {partnerIsAway && meta.partner && (
+        <div className="away-banner" role="status">
+          <span className="away-banner-pill">
+            {STATUS_META[meta.partner.status].label}
+          </span>
+          <span className="away-banner-text">
+            <strong>{meta.title}&apos;s away message:</strong> &ldquo;{partnerAwayText}&rdquo;
+          </span>
+        </div>
+      )}
 
       {/* DM-First → Add to Friends List Banner */}
       {isNotFriendYet && meta.partnerUid && (
@@ -856,7 +905,8 @@ export function ChatStage({
 
             const segments = parseEmoticons(msg.displayText);
             const menuOpen = senderMenu?.msgId === msg.id;
-            const isSenderMuted = mutedUids.has(msg.senderId);
+            const senderMuteScope = muteScopesMap.get(msg.senderId) || null;
+            const isSenderMuted = isMutedForChat(senderMuteScope);
             const isSenderFriend = buddyUids.has(msg.senderId);
 
             return (
@@ -928,7 +978,7 @@ export function ChatStage({
                         className="sender-popover-item"
                         onClick={() => {
                           setSenderMenu(null);
-                          onToggleMuteUser(msg.senderId, senderDisplay);
+                          onSetMuteScope(msg.senderId, senderDisplay, isSenderMuted ? null : 'all');
                         }}
                       >
                         <BellOff size={12} /> {isSenderMuted ? 'Unmute' : 'Mute'}

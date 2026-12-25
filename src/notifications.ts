@@ -192,12 +192,22 @@ export async function unsubscribeFromWebPush(idToken: string | null): Promise<vo
   }
 }
 
+export function vibrateForWebcamRing(enabled: boolean): boolean {
+  if (!enabled || !isVibrationSupported()) return false;
+  try {
+    return navigator.vibrate([260, 120, 260, 120, 260]);
+  } catch {
+    return false;
+  }
+}
+
 export interface LocalPushNotificationOptions {
   title: string;
   body: string;
   tag: string;
   conversationId?: string;
   isBuzz?: boolean;
+  isWebcam?: boolean;
   vibrate?: boolean;
 }
 
@@ -222,15 +232,22 @@ export async function showSystemNotification(
     badge: '/favicon.png',
     tag: opts.tag,
     renotify: true,
-    requireInteraction: Boolean(opts.isBuzz),
+    requireInteraction: Boolean(opts.isBuzz || opts.isWebcam),
     data: {
       conversationId: opts.conversationId || '',
-      url: opts.conversationId ? `/?chat=${encodeURIComponent(opts.conversationId)}` : '/',
+      isWebcam: Boolean(opts.isWebcam),
+      url: opts.conversationId
+        ? `/?chat=${encodeURIComponent(opts.conversationId)}${opts.isWebcam ? '&webcam=1' : ''}`
+        : '/',
     },
   };
 
   if (opts.vibrate !== false) {
-    notifOptions.vibrate = opts.isBuzz ? [180, 70, 220, 70, 260] : [80, 40, 80];
+    notifOptions.vibrate = opts.isWebcam
+      ? [260, 120, 260, 120, 260]
+      : opts.isBuzz
+        ? [180, 70, 220, 70, 260]
+        : [80, 40, 80];
   }
 
   if (reg && typeof reg.showNotification === 'function') {
@@ -263,6 +280,8 @@ export async function dispatchRemotePush(
     tag: string;
     conversationId?: string;
     isBuzz?: boolean;
+    isWebcam?: boolean;
+    category?: 'chat' | 'webcam' | 'system';
   }
 ): Promise<void> {
   if (!payload.recipientUids.length) return;

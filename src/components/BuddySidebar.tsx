@@ -25,14 +25,17 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AWAY_MESSAGE_PRESETS,
   STATUS_META,
   formatShortTime,
+  isAwayStatus,
   isProfileOnline,
   resolveFriendDisplay,
   type BuddyEntry,
   type Conversation,
   type FriendRequest,
   type MobileTab,
+  type MuteScope,
   type PresenceStatus,
   type UserProfile,
 } from '../types';
@@ -48,7 +51,7 @@ interface BuddySidebarProps {
   buddies: BuddyEntry[];
   incomingRequests: FriendRequest[];
   outgoingRequests: FriendRequest[];
-  mutedUids: Set<string>;
+  muteScopesMap: Map<string, MuteScope>;
   blockedUids: Set<string>;
   rooms: Conversation[];
   dms: Conversation[];
@@ -72,7 +75,7 @@ interface BuddySidebarProps {
   onReviewFriendRequest: (req: FriendRequest) => void;
   onCancelOutgoingRequest: (req: FriendRequest) => void;
   onEditFriend: (entry: BuddyEntry, profile: UserProfile | null) => void;
-  onToggleMute: (targetUid: string, targetName: string) => void;
+  onSetMuteScope: (targetUid: string, targetName: string, scope: MuteScope | null) => void;
   onBlockUser: (targetUid: string, targetName: string) => void;
   onRemoveBuddy: (buddyId: string) => void;
   onOpenSendFriendRequest: () => void;
@@ -90,7 +93,7 @@ export function BuddySidebar({
   buddies,
   incomingRequests,
   outgoingRequests,
-  mutedUids,
+  muteScopesMap,
   blockedUids,
   rooms,
   dms,
@@ -114,7 +117,7 @@ export function BuddySidebar({
   onReviewFriendRequest,
   onCancelOutgoingRequest,
   onEditFriend,
-  onToggleMute,
+  onSetMuteScope,
   onBlockUser,
   onRemoveBuddy,
   onOpenSendFriendRequest,
@@ -264,13 +267,19 @@ export function BuddySidebar({
             </div>
             <div className="field-group" style={{ marginBottom: 0 }}>
               <label className="field-label" htmlFor="mobile-status-msg">
-                Personal Status Message
+                {isAwayStatus(myProfile.status)
+                  ? 'Away Message (auto-replies to friends)'
+                  : 'Status Message'}
               </label>
               <input
                 id="mobile-status-msg"
                 className="field-input"
                 maxLength={140}
-                placeholder="Listening to 2000s hits..."
+                placeholder={
+                  isAwayStatus(myProfile.status)
+                    ? "Busy right now — I'll reply soon!"
+                    : 'Set a status message...'
+                }
                 value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
                 onChange={(e) => setStatusDraft(e.target.value)}
                 onBlur={commitStatusMessage}
@@ -278,6 +287,23 @@ export function BuddySidebar({
                   if (e.key === 'Enter') e.currentTarget.blur();
                 }}
               />
+              {isAwayStatus(myProfile.status) && (
+                <div className="away-preset-row">
+                  {AWAY_MESSAGE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      className="away-preset-chip"
+                      onClick={() => {
+                        setStatusDraft(null);
+                        onUpdateStatusMessage(preset.text);
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -415,7 +441,8 @@ export function BuddySidebar({
   ) => {
     const info = resolveFriendDisplay(entry, profile);
     const label = info.primaryName;
-    const isMuted = mutedUids.has(entry.contactUid);
+    const muteScope = muteScopesMap.get(entry.contactUid) || null;
+    const isMuted = Boolean(muteScope);
     const fallbackProfile: UserProfile = profile || {
       uid: entry.contactUid,
       displayName: label,
@@ -473,7 +500,15 @@ export function BuddySidebar({
                   </span>
                 )}
                 {isMuted && (
-                  <span title="Alerts muted">
+                  <span
+                    title={
+                      muteScope === 'chat'
+                        ? 'Chat alerts muted'
+                        : muteScope === 'webcam'
+                          ? 'Video calls muted'
+                          : 'All alerts muted'
+                    }
+                  >
                     <BellOff size={11} color="var(--text-muted)" />
                   </span>
                 )}
@@ -497,8 +532,8 @@ export function BuddySidebar({
             <button
               type="button"
               className="row-mini-btn"
-              title={isMuted ? 'Unmute alerts' : 'Mute alerts'}
-              onClick={() => onToggleMute(entry.contactUid, label)}
+              title={isMuted ? 'Unmute alerts' : 'Mute all alerts'}
+              onClick={() => onSetMuteScope(entry.contactUid, label, isMuted ? null : 'all')}
             >
               <BellOff size={12} color={isMuted ? 'var(--brand)' : undefined} />
             </button>
@@ -578,10 +613,14 @@ export function BuddySidebar({
               ))}
             </select>
             <input
-              aria-label="Personal status message"
+              aria-label={isAwayStatus(myProfile.status) ? 'Away message' : 'Personal status message'}
               className="status-msg-input"
               maxLength={140}
-              placeholder="Set status message..."
+              placeholder={
+                isAwayStatus(myProfile.status)
+                  ? 'Away message (auto-replies)...'
+                  : 'Set status message...'
+              }
               value={statusDraft !== null ? statusDraft : myProfile.statusMessage}
               onChange={(e) => setStatusDraft(e.target.value)}
               onBlur={commitStatusMessage}
@@ -590,6 +629,23 @@ export function BuddySidebar({
               }}
             />
           </div>
+          {isAwayStatus(myProfile.status) && (
+            <div className="away-preset-row" style={{ marginTop: 7 }}>
+              {AWAY_MESSAGE_PRESETS.map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="away-preset-chip"
+                  onClick={() => {
+                    setStatusDraft(null);
+                    onUpdateStatusMessage(preset.text);
+                  }}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -748,7 +804,7 @@ export function BuddySidebar({
                     const displayName = info.primaryName;
                     const online = other ? isProfileOnline(other) : false;
                     const unread = unreadCounts[dm.id] || 0;
-                    const isMuted = otherUid ? mutedUids.has(otherUid) : false;
+                    const isMuted = otherUid ? muteScopesMap.has(otherUid) : false;
                     const previewLine =
                       dm.lastMessageText || 'Private chat';
                     return (

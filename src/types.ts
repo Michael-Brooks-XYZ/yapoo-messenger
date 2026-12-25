@@ -98,12 +98,22 @@ export interface FriendRequest {
   createdAt: Timestamp | null;
 }
 
+export type MuteScope = 'chat' | 'webcam' | 'all';
+
 export interface MuteEntry {
   id: string;
   ownerId: string;
   targetUid: string;
   targetName: string;
+  scope?: MuteScope;
   createdAt: Timestamp | null;
+}
+
+export interface ActiveWebcamCall {
+  conversationId: string;
+  partnerUid: string;
+  partnerName: string;
+  minimized: boolean;
 }
 
 export interface BlockEntry {
@@ -268,4 +278,34 @@ export function resolveFriendDisplay(
     hasCustomName: Boolean(custom),
   };
 }
+
+export function getMuteScope(entry?: MuteEntry | null): MuteScope | null {
+  if (!entry) return null;
+  if (entry.scope === 'chat' || entry.scope === 'webcam' || entry.scope === 'all') {
+    return entry.scope;
+  }
+  return 'all';
+}
+
+export function isMutedForChat(scope: MuteScope | null | undefined): boolean {
+  return scope === 'chat' || scope === 'all';
+}
+
+export function isMutedForWebcam(scope: MuteScope | null | undefined): boolean {
+  return scope === 'webcam' || scope === 'all';
+}
+
+export function isAwayStatus(status?: PresenceStatus | null): boolean {
+  return status === 'busy' || status === 'brb' || status === 'stepped_out';
+}
+
+export const AWAY_REPLY_PREFIX = '[Away]: ';
+
+export const AWAY_MESSAGE_PRESETS: { label: string; text: string }[] = [
+  { label: 'Busy', text: "Busy right now — I'll get back to you soon!" },
+  { label: 'Be Right Back', text: 'Stepped away for a few minutes, be right back!' },
+  { label: 'Driving / Out', text: 'Out and about right now — reply later!' },
+  { label: 'Focus', text: 'Heads down focusing — leave a message!' },
+];
+
 

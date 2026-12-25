@@ -22,10 +22,13 @@ import {
   Download,
   LogOut,
   Monitor,
+  PhoneOff,
+  RefreshCw,
   Settings,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Video,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -73,6 +76,7 @@ import {
   unsubscribeFromWebPush,
   vibrateForBuzz,
   vibrateForNotification,
+  vibrateForWebcamRing,
   type NotificationSettings,
 } from './notifications';
 import {
@@ -87,8 +91,14 @@ import {
   saveLocalP2pMedia,
 } from './p2pMediaStore';
 import {
+  AWAY_REPLY_PREFIX,
+  getMuteScope,
+  isAwayStatus,
+  isMutedForChat,
+  isMutedForWebcam,
   makeDmId,
   resolveFriendDisplay,
+  type ActiveWebcamCall,
   type BlockEntry,
   type BuddyEntry,
   type ChatMessage,
@@ -103,6 +113,7 @@ import {
   type MediaPayload,
   type MobileTab,
   type MuteEntry,
+  type MuteScope,
   type PresenceStatus,
   type TypingUser,
   type UserKeyBundle,
@@ -327,8 +338,30 @@ export function App() {
     profile: UserProfile | null;
   } | null>(null);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(null);
-  const [showWebcamModal, setShowWebcamModal] = useState(false);
-  const [activeWebcamSessions, setActiveWebcamSessions] = useState<WebcamSession[]>([]);
+  const [activeWebcamCall, setActiveWebcamCall] = useState<
+    (ActiveWebcamCall & { autoStartCamera?: boolean }) | null
+  >(null);
+  const [dmWebcamSessionsMap, setDmWebcamSessionsMap] = useState<Map<string, WebcamSession[]>>(
+    new Map()
+  );
+  const [incomingWebcamInvite, setIncomingWebcamInvite] = useState<{
+    conversationId: string;
+    fromUid: string;
+    fromName: string;
+  } | null>(null);
+  const dismissedWebcamInvitesRef = useRef<Set<string>>(new Set());
+  const knownLiveWebcamsRef = useRef<Set<string>>(new Set());
+  const activeWebcamCallRef = useRef(activeWebcamCall);
+  activeWebcamCallRef.current = activeWebcamCall;
+
+  // Graceful Server Update state (NEVER interrupts an active video call or open chat!)
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null);
+  const [updateDeferredLater, setUpdateDeferredLater] = useState(false);
+
+  // Away message auto-reply tracking (prevents duplicate auto-replies per conversation)
+  const awayRepliedConvsRef = useRef<Set<string>>(new Set());
+  const myProfileRef = useRef<UserProfile | null>(null);
+  myProfileRef.current = myProfile;
 
   // Peer-to-Peer E2EE Media state (stored on-device in IndexedDB, transferred via WebRTC DataChannel)
   const [p2pStatus, setP2pStatus] = useState<P2pConnectionStatus>('idle');
@@ -362,15 +395,94 @@ export function App() {
   const buddiesRef = useRef<BuddyEntry[]>(buddies);
   buddiesRef.current = buddies;
 
-  const mutedUids = useMemo(() => new Set(mutes.map((m) => m.targetUid)), [mutes]);
+  const muteScopesMap = useMemo(() => {
+    const map = new Map<string, MuteScope>();
+    for (const m of mutes) {
+      const scope = getMuteScope(m);
+      if (scope) map.set(m.targetUid, scope);
+    }
+    return map;
+  }, [mutes]);
   const blockedUids = useMemo(() => new Set(blocks.map((b) => b.targetUid)), [blocks]);
-  const mutedUidsRef = useRef(mutedUids);
-  mutedUidsRef.current = mutedUids;
+  const muteScopesMapRef = useRef(muteScopesMap);
+  muteScopesMapRef.current = muteScopesMap;
   const blockedUidsRef = useRef(blockedUids);
   blockedUidsRef.current = blockedUids;
 
   const isMobileLayout =
     viewportPref === 'mobile' || (viewportPref === 'auto' && isNarrowViewport);
+
+  // Apply a pending server update cleanly (activates waiting Service Worker + reloads once)
+  const applyAppUpdate = useCallback(async (targetVersion?: string | null) => {
+    const ver = targetVersion || availableUpdateVersion || 'latest';
+    try {
+      sessionStorage.setItem('yapoo_reloaded_for_version', ver);
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg?.waiting) {
+          reg.waiting.postMessage({ type: 'YAPOO_APPLY_UPDATE' });
+        }
+      }
+    } catch {
+      // ignore
+    }
+    window.location.reload();
+  }, [availableUpdateVersion]);
+
+  // Poll /api/version gracefully without ever interrupting active video calls or chats
+  useEffect(() => {
+    const currentVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : 'dev';
+    if (currentVersion === 'dev') return;
+
+    const checkForUpdate = async () => {
+      try {
+        const res = await fetch('/api/version', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { version?: string };
+        const serverVer = (data.version || '').trim();
+        if (!serverVer || serverVer === 'dev' || serverVer === currentVersion) return;
+        const alreadyReloaded = sessionStorage.getItem('yapoo_reloaded_for_version');
+        if (alreadyReloaded === serverVer) return;
+        setAvailableUpdateVersion(serverVer);
+      } catch {
+        // Offline or transient error — ignore cleanly
+      }
+    };
+
+    void checkForUpdate();
+    const intervalId = window.setInterval(() => {
+      void checkForUpdate();
+    }, 90_000);
+    const onVisibility = () => {
+      if (!document.hidden) void checkForUpdate();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
+  // Automatically apply update on next login OR whenever no active conversation & no active video call are open
+  useEffect(() => {
+    if (!availableUpdateVersion) return;
+    if (activeWebcamCall) return; // NEVER kill an active video call!
+    const hasOpenChat = Boolean(
+      user && memberStatus === 'member' && activeConversationId && (!isMobileLayout || mobileShowingChat)
+    );
+    if (!hasOpenChat) {
+      void applyAppUpdate(availableUpdateVersion);
+    }
+  }, [
+    availableUpdateVersion,
+    activeWebcamCall,
+    user,
+    memberStatus,
+    activeConversationId,
+    isMobileLayout,
+    mobileShowingChat,
+    applyAppUpdate,
+  ]);
 
   // Capture browser's native PWA install prompt & detect installation
   useEffect(() => {
@@ -1061,6 +1173,12 @@ export function App() {
         setReviewingRequest(null);
         setEditingFriend(null);
         setSettingsModalTab(null);
+        setActiveWebcamCall(null);
+        setDmWebcamSessionsMap(new Map());
+        setIncomingWebcamInvite(null);
+        awayRepliedConvsRef.current.clear();
+        knownLiveWebcamsRef.current.clear();
+        dismissedWebcamInvitesRef.current.clear();
         cekCacheRef.current.clear();
         seededRoomsRef.current = false;
         convInitLoadedRef.current = false;
@@ -1225,7 +1343,10 @@ export function App() {
           for (const req of list) {
             if (!seen.has(req.id)) {
               seen.add(req.id);
-              if (!blockedUidsRef.current.has(req.fromUid) && !mutedUidsRef.current.has(req.fromUid)) {
+              if (
+                !blockedUidsRef.current.has(req.fromUid) &&
+                !isMutedForChat(muteScopesMapRef.current.get(req.fromUid))
+              ) {
                 playActionSound('buddyAction', soundSettingsRef.current);
                 const ns = notifSettingsRef.current;
                 if (ns.pushEnabled && ns.notifyFriendRequests) {
@@ -1352,7 +1473,7 @@ export function App() {
               if (
                 senderId &&
                 senderId !== currentUser.uid &&
-                !mutedUidsRef.current.has(senderId) &&
+                !isMutedForChat(muteScopesMapRef.current.get(senderId)) &&
                 !blockedUidsRef.current.has(senderId) &&
                 c.id !== activeConvIdRef.current
               ) {
@@ -1639,7 +1760,7 @@ export function App() {
         } else if (latest && latest.id !== lastMessageSeenRef.current) {
           lastMessageSeenRef.current = latest.id;
           const isMutedOrBlocked =
-            mutedUidsRef.current.has(latest.senderId) ||
+            isMutedForChat(muteScopesMapRef.current.get(latest.senderId)) ||
             blockedUidsRef.current.has(latest.senderId);
           const senderLabel = resolveSenderLabel(latest.senderId, latest.senderName);
           const ns = notifSettingsRef.current;
@@ -1671,8 +1792,8 @@ export function App() {
               void showSystemNotification({
                 title: 'YaPoo! Messenger',
                 body: ns.showSenderOnLockScreen
-                  ? `New encrypted message from ${senderLabel}`
-                  : 'New encrypted message',
+                  ? `New private message from ${senderLabel}`
+                  : 'New private message',
                 tag: latest.id,
                 conversationId: activeConversationId,
                 vibrate: ns.vibrateOnBuzz,
@@ -1707,7 +1828,87 @@ export function App() {
     };
   }, [user, activeConversationId, triggerFullScreenBuzz, resolveSenderLabel]);
 
-  // Peer-to-Peer WebRTC Media DataChannel + On-Device IndexedDB Cache + Webcam Presence
+  // Global DM Webcam Presence & Incoming Video Call Ring Listener (works across ALL chats!)
+  useEffect(() => {
+    if (!user || memberStatus !== 'member' || dms.length === 0) {
+      setDmWebcamSessionsMap(new Map());
+      setIncomingWebcamInvite(null);
+      return;
+    }
+
+    const unsubs: Unsubscribe[] = [];
+    for (const dm of dms) {
+      const dmId = dm.id;
+      const unsub = onSnapshot(
+        collection(db, 'conversations', dmId, 'webcamSessions'),
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as WebcamSession)
+            .filter((s) => s.active && !blockedUidsRef.current.has(s.uid));
+
+          setDmWebcamSessionsMap((prev) => {
+            const next = new Map(prev);
+            next.set(dmId, list);
+            return next;
+          });
+
+          const remoteLive = list.find((s) => s.uid !== user.uid) || null;
+          const liveKey = `${dmId}:${remoteLive?.uid || ''}`;
+
+          if (remoteLive) {
+            const wasAlreadyKnown = knownLiveWebcamsRef.current.has(liveKey);
+            knownLiveWebcamsRef.current.add(liveKey);
+
+            const isWebcamMuted = isMutedForWebcam(muteScopesMapRef.current.get(remoteLive.uid));
+            const alreadyInThisCall = activeWebcamCallRef.current?.conversationId === dmId;
+            const dismissed = dismissedWebcamInvitesRef.current.has(liveKey);
+
+            if (!wasAlreadyKnown && !isWebcamMuted && !alreadyInThisCall && !dismissed) {
+              const callerName = resolveSenderLabel(remoteLive.uid, remoteLive.displayName);
+              setIncomingWebcamInvite({
+                conversationId: dmId,
+                fromUid: remoteLive.uid,
+                fromName: callerName,
+              });
+              playActionSound('buddyAction', soundSettingsRef.current);
+              vibrateForWebcamRing(notifSettingsRef.current.vibrateOnBuzz);
+              if (document.hidden && notifSettingsRef.current.pushEnabled) {
+                void showSystemNotification({
+                  title: 'YaPoo! Video Call',
+                  body: notifSettingsRef.current.showSenderOnLockScreen
+                    ? `${callerName} wants to video chat!`
+                    : 'Incoming video call',
+                  tag: `webcam-${dmId}`,
+                  conversationId: dmId,
+                  isWebcam: true,
+                  vibrate: notifSettingsRef.current.vibrateOnBuzz,
+                });
+              }
+            }
+          } else {
+            // Clear known / dismissed markers and hide ring banner when friend stops broadcasting
+            for (const key of Array.from(knownLiveWebcamsRef.current)) {
+              if (key.startsWith(`${dmId}:`)) knownLiveWebcamsRef.current.delete(key);
+            }
+            for (const key of Array.from(dismissedWebcamInvitesRef.current)) {
+              if (key.startsWith(`${dmId}:`)) dismissedWebcamInvitesRef.current.delete(key);
+            }
+            setIncomingWebcamInvite((curr) => (curr && curr.conversationId === dmId ? null : curr));
+          }
+        },
+        () => {
+          // Non-fatal
+        }
+      );
+      unsubs.push(unsub);
+    }
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [user, memberStatus, dms, resolveSenderLabel]);
+
+  // Peer-to-Peer WebRTC Media DataChannel + On-Device IndexedDB Cache (never closes activeWebcamCall!)
   const activeConvType = activeConversation?.type || null;
   const activeDmPartnerUid = useMemo(() => {
     if (!user || !activeConversation || activeConversation.type !== 'dm') return null;
@@ -1718,8 +1919,6 @@ export function App() {
     if (!user || !activeConversationId) {
       setP2pMediaMap(new Map());
       setP2pStatus('idle');
-      setActiveWebcamSessions([]);
-      setShowWebcamModal(false);
       p2pPeerRef.current?.destroy();
       p2pPeerRef.current = null;
       return;
@@ -1734,20 +1933,6 @@ export function App() {
         if (!cancelled) setP2pMediaMap(cached);
       })
       .catch(() => {});
-
-    // Listen for live Retro Webcam broadcast presence in this conversation
-    const unsubWebcam = onSnapshot(
-      collection(db, 'conversations', convId, 'webcamSessions'),
-      (snap) => {
-        const list = snap.docs
-          .map((d) => d.data() as WebcamSession)
-          .filter((s) => s.active && !blockedUidsRef.current.has(s.uid));
-        setActiveWebcamSessions(list);
-      },
-      () => {
-        // Non-fatal
-      }
-    );
 
     // Establish 100% Peer-to-Peer WebRTC DataChannel for DM photo/audio transfers
     let peer: P2pMediaPeer | null = null;
@@ -1779,7 +1964,6 @@ export function App() {
 
     return () => {
       cancelled = true;
-      unsubWebcam();
       peer?.destroy();
       if (p2pPeerRef.current === peer) {
         p2pPeerRef.current = null;
@@ -1846,13 +2030,74 @@ export function App() {
         return { ...msg, displayText: msg.text, decryptionState: 'plaintext' };
       })
     ).then((resolved) => {
-      if (!cancelled) setDecryptedMessages(resolved);
+      if (cancelled) return;
+      setDecryptedMessages(resolved);
+
+      // Automatic Away Message Auto-Reply in DMs when status is Busy / Be Right Back / Stepped Out
+      const prof = myProfileRef.current;
+      const latest = resolved[resolved.length - 1];
+      if (
+        user &&
+        prof &&
+        cek &&
+        activeConvType === 'dm' &&
+        isAwayStatus(prof.status) &&
+        latest &&
+        latest.senderId !== user.uid &&
+        latest.kind === 'text' &&
+        latest.decryptionState === 'decrypted' &&
+        !latest.displayText.startsWith(AWAY_REPLY_PREFIX) &&
+        !blockedUidsRef.current.has(latest.senderId) &&
+        !awayRepliedConvsRef.current.has(convId)
+      ) {
+        const msgAgeMs = latest.createdAt ? Date.now() - latest.createdAt.toMillis() : 0;
+        if (msgAgeMs < 60_000) {
+          awayRepliedConvsRef.current.add(convId);
+          const awayText =
+            (prof.statusMessage || '').trim() ||
+            (prof.status === 'busy'
+              ? "Busy right now — I'll get back to you soon!"
+              : prof.status === 'brb'
+                ? 'Be right back!'
+                : 'Stepped away — leave a message!');
+          const autoReplyBody = `${AWAY_REPLY_PREFIX}${awayText}`.slice(0, 220);
+          void (async () => {
+            try {
+              const encrypted = await encryptMessagePayload(cek, autoReplyBody, convId, user.uid);
+              const batch = writeBatch(db);
+              const msgRef = doc(collection(db, `conversations/${convId}/messages`));
+              batch.set(msgRef, {
+                senderId: user.uid,
+                senderName: Array.from(prof.displayName || 'YaPoo Member').slice(0, 60).join(''),
+                senderPhotoURL: (prof.photoURL || '').slice(0, 500),
+                text: ENCRYPTED_PLACEHOLDER,
+                kind: 'text',
+                encrypted: true,
+                ciphertext: encrypted.ciphertext,
+                iv: encrypted.iv,
+                encryptionAlg: encrypted.encryptionAlg,
+                createdAt: serverTimestamp(),
+              });
+              batch.update(doc(db, 'conversations', convId), {
+                lastMessageId: msgRef.id,
+                lastMessageText: ENCRYPTED_PLACEHOLDER,
+                lastMessageSender: Array.from(prof.displayName || 'YaPoo Member').slice(0, 60).join(''),
+                lastMessageSenderId: user.uid,
+                lastMessageAt: serverTimestamp(),
+              });
+              await batch.commit();
+            } catch {
+              // Non-fatal auto-reply failure
+            }
+          })();
+        }
+      }
     });
 
     return () => {
       cancelled = true;
     };
-  }, [rawMessages, activeConversationId, activeCekVersion, p2pMediaMap, p2pStatus]);
+  }, [rawMessages, activeConversationId, activeConvType, activeCekVersion, p2pMediaMap, p2pStatus, user]);
 
   const handleSignInClick = useCallback(async () => {
     if (signingIn) return;
@@ -1894,31 +2139,92 @@ export function App() {
     setMobileShowingChat(true);
   }, []);
 
-  // Open conversation when user taps a push or lock-screen notification
+  const openWebcamForConversation = useCallback(
+    (conversationId: string, autoStartCamera = false) => {
+      if (!user) return;
+      const conv = allConversationsMap.get(conversationId);
+      if (!conv || conv.type !== 'dm') return;
+      const partnerUid = conv.participantIds.find((id) => id !== user.uid);
+      if (!partnerUid) return;
+      const partnerName = resolveSenderLabel(
+        partnerUid,
+        conv.ownerId === user.uid ? conv.name : 'Friend'
+      );
+      setIncomingWebcamInvite((curr) =>
+        curr && curr.conversationId === conversationId ? null : curr
+      );
+      setActiveWebcamCall((prev) => {
+        if (prev && prev.conversationId === conversationId) {
+          return { ...prev, minimized: false };
+        }
+        return {
+          conversationId,
+          partnerUid,
+          partnerName,
+          minimized: false,
+          autoStartCamera,
+        };
+      });
+    },
+    [user, allConversationsMap, resolveSenderLabel]
+  );
+
+  const handleNotifyPartnerWebcam = useCallback(
+    (conversationId: string, partnerUid: string, partnerName: string) => {
+      if (!user) return;
+      const senderName = myProfile?.displayName || user.displayName || 'Your friend';
+      showToast(`Ringing ${partnerName} for a video call...`);
+      user
+        .getIdToken()
+        .then((token) =>
+          dispatchRemotePush(token, {
+            recipientUids: [partnerUid],
+            title: 'YaPoo! Video Call',
+            body: `${senderName} wants to video chat! Tap to join.`,
+            tag: `webcam-${conversationId}`,
+            conversationId,
+            isWebcam: true,
+            category: 'webcam',
+          })
+        )
+        .catch(() => {});
+    },
+    [user, myProfile?.displayName, showToast]
+  );
+
+  // Open conversation or video call when user taps a push or lock-screen notification
   useEffect(() => {
     if (!user || memberStatus !== 'member' || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type === 'YAPOO_OPEN_CONVERSATION' && typeof event.data.conversationId === 'string') {
         openConversation(event.data.conversationId);
+      } else if (event.data?.type === 'YAPOO_OPEN_WEBCAM' && typeof event.data.conversationId === 'string') {
+        openConversation(event.data.conversationId);
+        openWebcamForConversation(event.data.conversationId, true);
       }
     };
     navigator.serviceWorker.addEventListener('message', onSwMessage);
     return () => navigator.serviceWorker.removeEventListener('message', onSwMessage);
-  }, [user, memberStatus, openConversation]);
+  }, [user, memberStatus, openConversation, openWebcamForConversation]);
 
-  // Honor /?chat=<conversationId> deep link after opening from a cold lock-screen notification
+  // Honor /?chat=<conversationId>[&webcam=1] deep link after opening from a cold lock-screen notification
   useEffect(() => {
     if (!user || memberStatus !== 'member' || deepLinkAppliedRef.current || allConversationsMap.size === 0) return;
     const params = new URLSearchParams(window.location.search);
     const chatId = params.get('chat');
+    const wantsWebcam = params.get('webcam') === '1';
     if (chatId && allConversationsMap.has(chatId)) {
       deepLinkAppliedRef.current = true;
       openConversation(chatId);
+      if (wantsWebcam) {
+        openWebcamForConversation(chatId, true);
+      }
       params.delete('chat');
+      params.delete('webcam');
       const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
       window.history.replaceState({}, '', cleanUrl);
     }
-  }, [user, memberStatus, allConversationsMap, openConversation]);
+  }, [user, memberStatus, allConversationsMap, openConversation, openWebcamForConversation]);
 
   const closeTab = useCallback(
     (conversationId: string) => {
@@ -2161,44 +2467,48 @@ export function App() {
     [showToast]
   );
 
-  // Mute / Unmute user
-  const handleToggleMuteUser = useCallback(
-    async (targetUid: string, targetName: string) => {
+  // Granular Mute: Mute friend from Chat, Video Calls, All, or Unmute (null)
+  const handleSetMuteScope = useCallback(
+    async (targetUid: string, targetName: string, scope: MuteScope | null) => {
       if (!user || targetUid === user.uid) return;
       const muteId = `${user.uid}_${targetUid}`;
       const muteRef = doc(db, 'mutes', muteId);
+      const safeName = Array.from(targetName).slice(0, 60).join('') || 'Friend';
       try {
-        if (mutedUids.has(targetUid)) {
+        if (scope === null) {
           await deleteDoc(muteRef);
-          showToast(`Unmuted ${targetName}`);
+          showToast(`Unmuted ${safeName}`);
+          return;
+        }
+        if (muteScopesMap.has(targetUid)) {
+          await updateDoc(muteRef, {
+            scope,
+            targetName: safeName,
+          });
         } else {
           await setDoc(muteRef, {
             ownerId: user.uid,
             targetUid,
-            targetName: Array.from(targetName).slice(0, 60).join('') || 'User',
+            targetName: safeName,
+            scope,
             createdAt: serverTimestamp(),
           });
-          showToast(`Muted alerts from ${targetName}`);
         }
+        if (scope === 'webcam' || scope === 'all') {
+          setIncomingWebcamInvite((curr) => (curr && curr.fromUid === targetUid ? null : curr));
+        }
+        showToast(
+          scope === 'chat'
+            ? `Muted chat alerts from ${safeName}`
+            : scope === 'webcam'
+              ? `Muted video calls from ${safeName}`
+              : `Muted all alerts from ${safeName}`
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.WRITE, `mutes/${muteId}`);
       }
     },
-    [user, mutedUids, showToast]
-  );
-
-  const handleUnmuteUser = useCallback(
-    async (targetUid: string) => {
-      if (!user) return;
-      const muteId = `${user.uid}_${targetUid}`;
-      try {
-        await deleteDoc(doc(db, 'mutes', muteId));
-        showToast('Unmuted');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.DELETE, `mutes/${muteId}`);
-      }
-    },
-    [user, showToast]
+    [user, muteScopesMap, showToast]
   );
 
   // Block / Unblock user
@@ -2501,38 +2811,59 @@ export function App() {
   const handleUpdateStatus = useCallback(
     async (status: PresenceStatus) => {
       if (!user) return;
+      awayRepliedConvsRef.current.clear();
       try {
-        await updateDoc(doc(db, 'profiles', user.uid), {
+        const currentMsg = (myProfile?.statusMessage || '').trim();
+        const needsDefaultAway =
+          isAwayStatus(status) && (!currentMsg || currentMsg === 'Private & encrypted!');
+        const defaultAway =
+          status === 'busy'
+            ? "Busy right now — I'll get back to you soon!"
+            : status === 'brb'
+              ? 'Be right back!'
+              : 'Stepped away — leave a message!';
+
+        const updatePayload: Record<string, unknown> = {
           status,
           lastSeenAt: serverTimestamp(),
-        });
+        };
+        if (needsDefaultAway) {
+          updatePayload.statusMessage = defaultAway;
+        }
+        await updateDoc(doc(db, 'profiles', user.uid), updatePayload);
         setStatusPulse(false);
         window.requestAnimationFrame(() => {
           setStatusPulse(true);
           window.setTimeout(() => setStatusPulse(false), 600);
         });
         playActionSound('buddyAction', soundSettingsRef.current);
+        if (isAwayStatus(status)) {
+          showToast('Away message active — friends who message you will get an auto-reply');
+        }
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
       }
     },
-    [user]
+    [user, myProfile?.statusMessage, showToast]
   );
 
   const handleUpdateStatusMessage = useCallback(
     async (statusMessage: string) => {
       if (!user) return;
+      awayRepliedConvsRef.current.clear();
       try {
         await updateDoc(doc(db, 'profiles', user.uid), {
           statusMessage: statusMessage.slice(0, 140),
           lastSeenAt: serverTimestamp(),
         });
-        showToast('Status message updated');
+        showToast(
+          isAwayStatus(myProfile?.status) ? 'Away message updated' : 'Status message updated'
+        );
       } catch (err) {
         handleFirestoreError(err, OperationType.UPDATE, `profiles/${user.uid}`);
       }
     },
-    [user, showToast]
+    [user, myProfile?.status, showToast]
   );
 
   const handleSaveProfile = useCallback(
@@ -3142,6 +3473,81 @@ export function App() {
           </header>
         )}
 
+        {/* Graceful Server Update Banner (never kills active video calls or open chats!) */}
+        {availableUpdateVersion && !updateDeferredLater && (
+          <div className="app-update-banner" role="status" aria-live="polite">
+            <div className="app-update-text">
+              <RefreshCw size={15} />
+              <span>
+                {activeWebcamCall
+                  ? 'New YaPoo! update ready — your video call stays live until you update.'
+                  : 'A new YaPoo! Messenger update is ready.'}
+              </span>
+            </div>
+            <div className="app-update-actions">
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ padding: '5px 11px', fontSize: '0.75rem' }}
+                onClick={() => void applyAppUpdate(availableUpdateVersion)}
+                id="app-update-now-btn"
+              >
+                Update Now
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                style={{ padding: '5px 10px', fontSize: '0.75rem' }}
+                onClick={() => setUpdateDeferredLater(true)}
+                id="app-update-later-btn"
+              >
+                Later
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Incoming Video Call Ringing Banner */}
+        {incomingWebcamInvite && (
+          <div className="incoming-call-banner" role="alert" aria-live="assertive">
+            <div className="incoming-call-info">
+              <span className="incoming-call-dot" aria-hidden="true" />
+              <Video size={16} />
+              <span>
+                <strong>{incomingWebcamInvite.fromName}</strong> wants to video chat!
+              </span>
+            </div>
+            <div className="incoming-call-actions">
+              <button
+                type="button"
+                className="incoming-call-accept-btn"
+                onClick={() => {
+                  const invite = incomingWebcamInvite;
+                  setIncomingWebcamInvite(null);
+                  openConversation(invite.conversationId);
+                  openWebcamForConversation(invite.conversationId, true);
+                }}
+                id="incoming-call-join-btn"
+              >
+                <Video size={14} /> Join Video
+              </button>
+              <button
+                type="button"
+                className="incoming-call-decline-btn"
+                onClick={() => {
+                  dismissedWebcamInvitesRef.current.add(
+                    `${incomingWebcamInvite.conversationId}:${incomingWebcamInvite.fromUid}`
+                  );
+                  setIncomingWebcamInvite(null);
+                }}
+                id="incoming-call-decline-btn"
+              >
+                <PhoneOff size={14} /> Decline
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Workspace */}
         <div className="workspace">
           {showSidebarPane && (
@@ -3154,7 +3560,7 @@ export function App() {
               buddies={buddies}
               incomingRequests={incomingRequests}
               outgoingRequests={outgoingRequests}
-              mutedUids={mutedUids}
+              muteScopesMap={muteScopesMap}
               blockedUids={blockedUids}
               rooms={rooms}
               dms={dms}
@@ -3180,7 +3586,7 @@ export function App() {
               onReviewFriendRequest={handleOpenReviewFriendRequest}
               onCancelOutgoingRequest={handleDeclineOrCancelRequest}
               onEditFriend={(entry, profile) => setEditingFriend({ entry, profile })}
-              onToggleMute={handleToggleMuteUser}
+              onSetMuteScope={handleSetMuteScope}
               onBlockUser={handleBlockUser}
               onRemoveBuddy={handleRemoveBuddy}
               onOpenSendFriendRequest={() => setShowSendFriendRequest(true)}
@@ -3198,7 +3604,7 @@ export function App() {
               buddies={buddies}
               incomingRequests={incomingRequests}
               outgoingRequests={outgoingRequests}
-              mutedUids={mutedUids}
+              muteScopesMap={muteScopesMap}
               blockedUids={blockedUids}
               openTabs={openTabs}
               activeConversation={activeConversation}
@@ -3210,8 +3616,14 @@ export function App() {
               isSyncingKey={isSyncingKey}
               p2pStatus={p2pStatus}
               partnerWebcamActive={Boolean(
-                activeDmPartnerUid &&
-                  activeWebcamSessions.some((s) => s.uid === activeDmPartnerUid && s.active)
+                activeConversationId &&
+                  activeDmPartnerUid &&
+                  (dmWebcamSessionsMap.get(activeConversationId) || []).some(
+                    (s) => s.uid === activeDmPartnerUid && s.active
+                  )
+              )}
+              isActiveCallHere={Boolean(
+                activeConversationId && activeWebcamCall?.conversationId === activeConversationId
               )}
               onSelectTab={openConversation}
               onCloseTab={closeTab}
@@ -3234,10 +3646,14 @@ export function App() {
               onSendFriendRequestByUid={handleSendFriendRequestByUid}
               onReviewFriendRequest={handleOpenReviewFriendRequest}
               onEditFriend={(entry, profile) => setEditingFriend({ entry, profile })}
-              onToggleMuteUser={handleToggleMuteUser}
+              onSetMuteScope={handleSetMuteScope}
               onBlockUser={handleBlockUser}
               onOpenSecuritySettings={() => setSettingsModalTab('security')}
-              onOpenWebcam={() => setShowWebcamModal(true)}
+              onOpenWebcam={() => {
+                if (activeConversationId) {
+                  openWebcamForConversation(activeConversationId, false);
+                }
+              }}
             />
           )}
         </div>
@@ -3298,7 +3714,7 @@ export function App() {
           onExportKeyBackup={handleExportKeyBackup}
           onImportKeyBackup={handleImportKeyBackup}
           onRotateKeys={handleRotateKeys}
-          onUnmuteUser={handleUnmuteUser}
+          onSetMuteScope={handleSetMuteScope}
           onUnblockUser={handleUnblockUser}
           onClose={() => setSettingsModalTab(null)}
         />
@@ -3372,28 +3788,43 @@ export function App() {
         />
       )}
 
-      {showWebcamModal && activeConversation && activeConversation.type === 'dm' && (
+      {/* Persistent Video Call (stays live while switching chats or minimizing!) */}
+      {activeWebcamCall && (
         <RetroWebcamModal
-          conversationId={activeConversation.id}
+          key={activeWebcamCall.conversationId}
+          conversationId={activeWebcamCall.conversationId}
           myUid={user.uid}
           myDisplayName={myProfile?.displayName || user.displayName || 'YaPoo Member'}
-          partnerUid={activeDmPartnerUid}
-          partnerName={
-            activeDmPartnerUid
-              ? resolveSenderLabel(
-                  activeDmPartnerUid,
-                  activeConversation.ownerId === user.uid ? activeConversation.name : 'Friend'
-                )
-              : 'Friend'
-          }
+          partnerUid={activeWebcamCall.partnerUid}
+          partnerName={activeWebcamCall.partnerName}
           partnerSession={
-            activeDmPartnerUid
-              ? activeWebcamSessions.find((s) => s.uid === activeDmPartnerUid && s.active) || null
-              : null
+            (dmWebcamSessionsMap.get(activeWebcamCall.conversationId) || []).find(
+              (s) => s.uid === activeWebcamCall.partnerUid && s.active
+            ) || null
           }
-          canSendSnapshot={hasActiveCek}
+          canSendSnapshot={Boolean(
+            activeConversationId === activeWebcamCall.conversationId && hasActiveCek
+          )}
+          minimized={activeWebcamCall.minimized}
+          autoStartCamera={Boolean(activeWebcamCall.autoStartCamera)}
+          onToggleMinimize={() =>
+            setActiveWebcamCall((prev) =>
+              prev ? { ...prev, minimized: !prev.minimized } : null
+            )
+          }
+          onSwitchToCallChat={() => {
+            openConversation(activeWebcamCall.conversationId);
+            setActiveWebcamCall((prev) => (prev ? { ...prev, minimized: true } : null));
+          }}
+          onNotifyPartnerCall={() =>
+            handleNotifyPartnerWebcam(
+              activeWebcamCall.conversationId,
+              activeWebcamCall.partnerUid,
+              activeWebcamCall.partnerName
+            )
+          }
           onSendSnapshot={handleSendP2pMedia}
-          onClose={() => setShowWebcamModal(false)}
+          onClose={() => setActiveWebcamCall(null)}
         />
       )}
 

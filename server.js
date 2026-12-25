@@ -166,6 +166,23 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+app.get('/api/version', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  const versionFile = path.join(__dirname, 'dist', 'version.json');
+  if (fs.existsSync(versionFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+      return res.json({
+        version: String(parsed.version || 'dev'),
+        builtAt: String(parsed.builtAt || ''),
+      });
+    } catch {
+      // Fallback below
+    }
+  }
+  return res.json({ version: 'dev', builtAt: '' });
+});
+
 app.get('/api/config', (_req, res) => {
   res.json(firebaseConfig);
 });
@@ -311,10 +328,17 @@ app.post('/api/push/notify', async (req, res) => {
   }
 
   const title = String(body.title || 'YaPoo! Messenger').slice(0, 80);
-  const messageBody = String(body.body || 'New encrypted message').slice(0, 140);
+  const messageBody = String(body.body || 'New private message').slice(0, 140);
   const tag = String(body.tag || `yapoo-${Date.now()}`).slice(0, 80);
   const conversationId = typeof body.conversationId === 'string' ? body.conversationId.slice(0, 128) : '';
   const isBuzz = Boolean(body.isBuzz);
+  const isWebcam = Boolean(body.isWebcam);
+  const category =
+    body.category === 'webcam' || body.category === 'system' || body.category === 'chat'
+      ? body.category
+      : isWebcam
+        ? 'webcam'
+        : 'chat';
 
   await ensureVapidKeys();
   const payloadStr = JSON.stringify({
@@ -323,12 +347,13 @@ app.post('/api/push/notify', async (req, res) => {
     tag,
     conversationId,
     isBuzz,
+    isWebcam,
   });
 
   let delivered = 0;
 
   for (const recipientUid of recipientUids) {
-    // Respect recipient's server-side block, mute, & relationship rules before pushing
+    // Respect recipient's server-side block, granular mute scope, & relationship rules before pushing
     if (adminDb) {
       try {
         const sortedPair = [decoded.uid, recipientUid].sort();
@@ -340,8 +365,18 @@ app.post('/api/push/notify', async (req, res) => {
           adminDb.doc(`friendRequests/${decoded.uid}_${recipientUid}`).get(),
           adminDb.doc(`conversations/${dmId}`).get(),
         ]);
-        if (blockSnap.exists || muteSnap.exists) {
+        if (blockSnap.exists) {
           continue;
+        }
+        if (muteSnap.exists) {
+          const scope = muteSnap.data()?.scope || 'all';
+          if (
+            scope === 'all' ||
+            (scope === 'chat' && category === 'chat') ||
+            (scope === 'webcam' && category === 'webcam')
+          ) {
+            continue;
+          }
         }
         if (!buddySnap.exists && !reqSnap.exists && !dmSnap.exists) {
           continue;

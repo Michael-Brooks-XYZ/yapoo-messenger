@@ -46,7 +46,9 @@ rules_version = '2';
 //       verifiedE2ee == true, and no block in either direction
 //     update (metadata): owner editing only group/nickname
 //     delete: either registered party to cleanly dissolve mutual friendship
-// - mutes/{muteId} & blocks/{blockId} (ID: {ownerId}_{targetUid}):
+// - mutes/{muteId} (ID: {ownerId}_{targetUid}):
+//     get/list/create/delete: strictly registered owner; update: registered owner updating scope/targetName
+// - blocks/{blockId} (ID: {ownerId}_{targetUid}):
 //     get/list/create/delete: strictly registered owner; update denied
 // - conversations/{conversationId}:
 //     get: registered member/public room (or null-doc probe for own canonical DM or 3 starter rooms)
@@ -346,6 +348,19 @@ service cloud.firestore {
         docId == data.ownerId + '_' + data.targetUid &&
         data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60 &&
         data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidMuteEntry(data, docId, enforceCreateTime) {
+      return data.keys().hasAll(['ownerId', 'targetUid', 'targetName', 'createdAt']) &&
+        data.keys().hasOnly(['ownerId', 'targetUid', 'targetName', 'scope', 'createdAt']) &&
+        data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId.size() <= 128 &&
+        data.targetUid is string && data.targetUid.size() >= 1 && data.targetUid.size() <= 128 &&
+        data.targetUid != data.ownerId &&
+        docId == data.ownerId + '_' + data.targetUid &&
+        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 60 &&
+        (!('scope' in data) || (data.scope is string && data.scope in ['chat', 'webcam', 'all'])) &&
+        data.createdAt is timestamp &&
+        (!enforceCreateTime || data.createdAt == request.time);
     }
 
     function isParticipantDmId(conversationId) {
@@ -729,8 +744,11 @@ service cloud.firestore {
           muteId.split('_')[0] == request.auth.uid)
       );
       allow list: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
-      allow create: if isRegisteredMember() && isValidModerationEntry(request.resource.data, muteId);
-      allow update: if false;
+      allow create: if isRegisteredMember() && isValidMuteEntry(request.resource.data, muteId, true);
+      allow update: if isRegisteredMember() &&
+        resource.data.ownerId == request.auth.uid &&
+        isValidMuteEntry(request.resource.data, muteId, false) &&
+        areImmutableFieldsUnchanged(['ownerId', 'targetUid', 'createdAt']);
       allow delete: if isRegisteredMember() && resource.data.ownerId == request.auth.uid;
     }
 
